@@ -18,7 +18,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from pgm_asc.config import bank_path, embedding_path
+from pgm_asc.config import ROOT, bank_path, embedding_path
 from pgm_asc.data.bank import N_SAMPLES, exact_groups, load_cohort
 from pgm_asc.utils import log
 from pgm_asc.v2 import SLOTS, data_path
@@ -58,6 +58,19 @@ def _unit(v):
     return np.where(norm > 1e-8, v / np.maximum(norm, 1e-12), 0.)
 
 
+def answer_arrays(pred, resp_correct):
+    """Group answer strings and encode whether each response and candidate is valid or correct."""
+    ids = np.zeros(pred.shape, np.int8)
+    correct = np.zeros((len(pred), SLOTS), bool)
+    for i, row in enumerate(pred):
+        _, groups = exact_groups(list(row))
+        ids[i] = groups
+        for k in range(groups.max() + 1):
+            correct[i, k] = resp_correct[i, np.flatnonzero(groups == k)[0]]
+    valid = np.vectorize(lambda s: bool(s and s.strip()))(pred).astype(bool)
+    return {"ids": ids, "valid": valid, "correct": correct}
+
+
 def prepare(model: str, dataset: str, hidden: bool = True) -> dict:
     table = pq.read_table(bank_path(model, dataset), columns=COLUMNS)
     split_col = table.column("split").to_numpy(zero_copy_only=False)
@@ -84,13 +97,6 @@ def prepare(model: str, dataset: str, hidden: bool = True) -> dict:
             raise ValueError(f"{model}/{dataset}/{split}: bank order does not match the cohort")
         pred = np.asarray(sub["prediction"], dtype=object).reshape(q, N_SAMPLES)
         resp_correct = np.asarray(sub["correct"], dtype=bool).reshape(q, N_SAMPLES)
-        ids = np.zeros((q, N_SAMPLES), np.int8)
-        correct = np.zeros((q, SLOTS), bool)
-        for i in range(q):
-            _, g = exact_groups(list(pred[i]))
-            ids[i] = g
-            for k in range(g.max() + 1):
-                correct[i, k] = resp_correct[i, np.flatnonzero(g == k)[0]]
         gen = np.asarray(sub["generated_token_count"], np.float64).reshape(q, N_SAMPLES)
         x = np.stack([np.asarray(sub["bottom10_confidence"], np.float64).reshape(q, N_SAMPLES),
                       np.asarray(sub["lowest_confidence"], np.float64).reshape(q, N_SAMPLES), np.log1p(gen)], -1)
@@ -98,9 +104,8 @@ def prepare(model: str, dataset: str, hidden: bool = True) -> dict:
             + np.asarray(sub["extraction_final_output_tokens"]).reshape(q, N_SAMPLES)
         texts = np.asarray(sub["text"], dtype=object).reshape(q, N_SAMPLES)
         sim_text = np.stack([jaccard([shingles(t) for t in texts[i]]) for i in range(q)])
-        arrays = {"question_id": qid[:, 0].astype(str), "ids": ids,
-                  "valid": np.vectorize(lambda s: bool(s and s.strip()))(pred).astype(bool),
-                  "correct": correct, "raw_correct": np.asarray(sub["raw_correct"], bool).reshape(q, N_SAMPLES),
+        arrays = {"question_id": qid[:, 0].astype(str), **answer_arrays(pred, resp_correct),
+                  "raw_correct": np.asarray(sub["raw_correct"], bool).reshape(q, N_SAMPLES),
                   "x": x.astype(np.float32), "tokens": tokens.astype(np.int32), "sim_text": sim_text}
         if hidden:
             v = _unit(_unit(np.asarray(vectors[rows], dtype=np.float64)) - mean).reshape(q, N_SAMPLES, -1)
@@ -116,9 +121,18 @@ def prepare(model: str, dataset: str, hidden: bool = True) -> dict:
     return out
 
 
-def load(model: str, dataset: str) -> dict:
+def replay_path(model: str, dataset: str):
+    """Resolve a study input, preferring the local artifact when it exists."""
+    path = data_path(model, dataset)
+    if dataset == "mmlupro":
+        return path.parent / "standardized" / path.name
+    supplied = ROOT / "replay" / path.name
+    return supplied if not path.is_file() and supplied.is_file() else path
+
+
+def load(model: str, dataset: str, *, path=None) -> dict:
     """{split: {name: array}} from the prepared .npz."""
-    with np.load(data_path(model, dataset), allow_pickle=False) as f:
+    with np.load(data_path(model, dataset) if path is None else path, allow_pickle=False) as f:
         result = {s: {} for s in SPLITS}
         for key in f.files:
             if "." in key:

@@ -14,7 +14,7 @@
 :root {
   --bg: #f7f8fa; --surface: #fcfcfb; --ink: #12151b; --ink-2: #4c5260; --ink-3: #7a8090; --rule: #dde1e8;
   --accent: #1c5cab; --soft: #eaf1fb;
-  --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a; --s4: #eda100; --s5: #e87ba4; --s6: #008300; --s7: #6250d6; --s8: #e34948; --sc: #8a8985;
+  --s1: #2a78d6; --s2: #eb6834; --s3: #008300; --s4: #6250d6; --s5: #ae5400; --s6: #b7376b; --s7: #087c84; --s8: #a33838; --sc: #8a8985;
   --good: #0ca30c; --bad: #d03b3b;
   --display: "Noto Serif KR", "Nanum Myeongjo", Georgia, serif;
   --body: "IBM Plex Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
@@ -361,7 +361,7 @@ footer { padding: 30px 0; font-size: 13px; color: var(--ink-3); }
   </div>
 </section>
 
-<footer>생성: <code>pgm v2 report</code> · 코드 <code>pgm_asc/v2/</code> · 설정 <code>configs/v2.json</code> · 방법 문서 <code>docs/METHOD.md</code></footer>
+<footer>생성: <code>pgm v2 report</code> · 코드 <code>pgm_asc/v2/</code> · 설정 <code>configs/v2.json</code> · 방법 문서 <code>docs/v2/METHOD.md</code></footer>
 </div>
 
 <script>
@@ -371,6 +371,12 @@ const C = D.cells;
 const fmt = (x, k = 1) => (x == null ? "–" : Number(x).toFixed(k));
 const sgn = (x, k = 1) => (x > 0 ? "+" : x < 0 ? "−" : "±") + Math.abs(x).toFixed(k);
 const SLOTS = ["var(--s1)", "var(--s2)", "var(--s3)", "var(--s4)", "var(--s5)", "var(--s6)", "var(--s7)", "var(--s8)"];
+function methodColors(methods) {
+  const used = new Set(methods.map(m => D.color_slots[m]));
+  const free = SLOTS.filter((_, i) => !used.has(i));
+  const remaining = free.length ? free : SLOTS;
+  return Object.fromEntries(methods.map((m, i) => [m, SLOTS[D.color_slots[m]] ?? remaining[i % remaining.length]]));
+}
 const EXTRA = D.extra || [];   // user methods evaluated with `pgm v2 method`, drawn after the built-in baselines
 const SETS = {
   base:   {label: "baseline", methods: ["M1", "asc", "esc", "reasc_offline", "reasc_online", ...EXTRA].slice(0, 8)},
@@ -404,6 +410,7 @@ const median = a => { const b = [...a].sort((x, y) => x - y); const m = b.length
 /* ---------- line chart ---------- */
 function curveChart(host, cell, methods, opts = {}) {
   const W = opts.w || 640, H = opts.h || 400, compact = !!opts.compact;
+  const colors = methodColors(methods);
   const m = {l: compact ? 40 : 52, r: 12, t: compact ? 8 : 12, b: compact ? 32 : 44};
   const sel = opts.op || "cf";
   const all = methods.concat(["sc"]);
@@ -428,17 +435,17 @@ function curveChart(host, cell, methods, opts = {}) {
   s += `<polyline fill="none" stroke="var(--sc)" stroke-width="1.5" points="${sc.map(p => X(p[0]) + "," + Y(p[1])).join(" ")}"/>`;
   sc.forEach(p => { s += `<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="${compact ? 2.2 : 3}" fill="var(--sc)"/>`; hit.push(["SC@k", "k = " + p[4], p]); });
   methods.slice().reverse().forEach(k => {
-    const i = methods.indexOf(k), col = SLOTS[i], c = cell.curves[k];
+    const i = methods.indexOf(k), col = colors[k], c = cell.curves[k];
     s += `<polyline fill="none" stroke="${col}" stroke-width="${i === 0 ? 2.6 : 1.7}" stroke-linejoin="round" points="${c.map(p => X(p[0]) + "," + Y(p[1])).join(" ")}"/>`;
     c.forEach(p => hit.push([N[k] || k, (k.startsWith("M") ? (["M0"].includes(k) ? "γ = " : "λ = ") : (k === "esc" ? "w = " : "β = ")) + p[4], p]));
   });
   s += `</g>`;
-  methods.forEach((k, i) => {
+  methods.forEach(k => {
     const d = cell.sel.def[k];
-    if (d) s += `<circle cx="${X(d[0])}" cy="${Y(d[1])}" r="${compact ? 3.5 : 5}" fill="var(--surface)" stroke="${SLOTS[i]}" stroke-width="2"/>`;
+    if (d) s += `<circle cx="${X(d[0])}" cy="${Y(d[1])}" r="${compact ? 3.5 : 5}" fill="var(--surface)" stroke="${colors[k]}" stroke-width="2"/>`;
     const p = cell.sel[sel][k];
     if (p && p[1] >= y0) { const r = compact ? 5 : 7, cx = X(p[0]), cy = Y(p[1]);
-      s += `<path d="M${cx},${cy - r} L${cx + r},${cy} L${cx},${cy + r} L${cx - r},${cy} Z" fill="${SLOTS[i]}" stroke="var(--surface)" stroke-width="2"/>`; }
+      s += `<path d="M${cx},${cy - r} L${cx + r},${cy} L${cx},${cy + r} L${cx - r},${cy} Z" fill="${colors[k]}" stroke="var(--surface)" stroke-width="2"/>`; }
   });
   s += `<line class="cross" x1="0" x2="0" y1="${m.t}" y2="${H - m.b}" stroke="var(--ink-3)" stroke-dasharray="3 3" opacity="0"/></svg><div class="tip"></div>`;
   host.innerHTML = s;
@@ -461,7 +468,8 @@ function curveChart(host, cell, methods, opts = {}) {
 }
 
 function legend(host, methods, extra = true) {
-  host.innerHTML = methods.map((k, i) => `<span><svg width="22" height="10"><line x1="1" x2="21" y1="5" y2="5" stroke="${SLOTS[i]}" stroke-width="${i ? 2 : 3}"/></svg>${esc(N[k] || k)}</span>`).join("") +
+  const colors = methodColors(methods);
+  host.innerHTML = methods.map((k, i) => `<span><svg width="22" height="10"><line x1="1" x2="21" y1="5" y2="5" stroke="${colors[k]}" stroke-width="${i ? 2 : 3}"/></svg>${esc(N[k] || k)}</span>`).join("") +
     `<span><svg width="22" height="10"><line x1="1" x2="21" y1="5" y2="5" stroke="var(--sc)" stroke-width="1.5"/><circle cx="11" cy="5" r="3" fill="var(--sc)"/></svg>SC@k</span>` +
     (extra ? `<span><svg width="14" height="14"><path d="M7,1 L13,7 L7,13 L1,7 Z" fill="var(--ink-2)"/></svg>선택된 운영점</span><span><svg width="14" height="14"><circle cx="7" cy="7" r="4.5" fill="none" stroke="var(--ink-2)" stroke-width="2"/></svg>baseline 기본값</span>` : "");
 }

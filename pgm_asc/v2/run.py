@@ -50,20 +50,26 @@ def trace_task(args):
     started = time.perf_counter()
     data = load(model, dataset)
     spec = Spec.of(arm)
-    params = from_json(fitted["params"])
-    p = posterior(params, spec, data[split], fitted["transforms"], keep_joint=spec.stop == "voi")
-    out = {"chosen": p.chosen.astype(np.int8), "confidence": p.confidence.astype(np.float32),
-           "other": p.post[:, :, OTHER].astype(np.float32)}
-    if spec.stop == "voi":
-        out["voi"] = voi(params, spec, data[split], p, key=f"{arm}/{split}").astype(np.float32)
+    out = predict_trace(from_json(fitted["params"]), spec, data[split], fitted["transforms"], f"{arm}/{split}", compact=True)
     log("v2-trace", model=model, dataset=dataset, arm=arm, split=split, seconds=time.perf_counter() - started)
     return (model, dataset, arm, split), out
 
 
+def predict_trace(params, spec, arrays, tf, key, *, compact=False):
+    p = posterior(params, spec, arrays, tf, keep_joint=spec.stop == "voi")
+    out = {"chosen": p.chosen, "confidence": p.confidence, "other": p.post[:, :, OTHER]}
+    if spec.stop == "voi":
+        out["voi"] = voi(params, spec, arrays, p, key=key)
+    if compact:
+        out = {name: values.astype(np.int8 if name == "chosen" else np.float32) for name, values in out.items()}
+    return out
+
+
 # ------------------------------------------------------------------ replay
-def arm_family(tr: dict, spec: Spec) -> dict:
+def arm_family(tr: dict, spec: Spec, *, minimum=None) -> dict:
     """{threshold: (stop index, chosen slot)} for a fitted arm."""
-    minimum, cap = CONFIG["stopping"]["minimum"], CONFIG["stopping"]["cap"]
+    minimum = CONFIG["stopping"]["minimum"] if minimum is None else minimum
+    cap = CONFIG["stopping"]["cap"]
     chosen = tr["chosen"].astype(int)
     t = np.arange(1, cap + 1)
     base = (t >= minimum)[None, :] & (chosen >= 0)
@@ -194,10 +200,10 @@ def score_families(data: dict, fams: dict, defaults: dict, primary: str) -> dict
             "frontier_budgets": [float(budgets[0]), float(budgets[-1])]}
 
 
-def assemble(model, dataset, data, fitted, traces, seconds) -> dict:
+def assemble(model, dataset, data, fitted, traces, seconds, *, valid_only=False) -> dict:
     arms = list(CONFIG["arms"])
     test_split = SPLITS[1]
-    fams = {s: B.families(data, s) for s in SPLITS}
+    fams = {s: B.families(data, s, valid_only) for s in SPLITS}
     for arm in arms:
         spec = Spec.of(arm)
         for s in SPLITS:
@@ -216,7 +222,8 @@ def assemble(model, dataset, data, fitted, traces, seconds) -> dict:
             "questions": {s: int(len(data[s]["ids"])) for s in ("train", *SPLITS)}, "config": CONFIG,
             "fitted": {k: v for k, v in fitted.items()}, **scored, "calibration": calibration,
             "notes": {"cost": "Output tokens = generated tokens + both answer-extraction outputs (v1 definition).",
-                      "selection": "Thresholds are selected on dev only; test is replayed once per selected threshold.",
+                      "baseline_votes": "Parsed answers only" if valid_only else "Every extracted answer, including blanks",
+                      "selection": "Reports dev-selected and two-fold cross-fitted operating points.",
                       "frontier_score": "Mean, over 60 budgets between SC@2 and SC16 test tokens, of the best test accuracy "
                                         "within budget over the method's threshold family (an oracle summary applied equally to every method)."}}
 
@@ -245,10 +252,10 @@ def run(models=None, datasets=None, workers=8):
         log("v2-cell", model=m, dataset=d, primary=result["selected"]["accuracy"][CONFIG["primary"]]["test"])
 
 
-def load_traces(model, dataset, arms=None, splits=SPLITS) -> dict:
+def load_traces(model, dataset, arms=None, splits=SPLITS, *, path=None) -> dict:
     """{(arm, split): {chosen, confidence, other[, voi]}} from artifacts/v2/traces/<cell>.npz."""
     out = {}
-    with np.load(traces_path(model, dataset)) as f:
+    with np.load(traces_path(model, dataset) if path is None else path) as f:
         for key in f.files:
             arm, split, name = key.split(".")
             if (arms is None or arm in arms) and split in splits:

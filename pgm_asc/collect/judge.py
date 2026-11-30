@@ -10,6 +10,7 @@ import ast
 import time
 from pathlib import Path
 
+from pgm_asc.collect.extraction import DETERMINISTIC_ANSWERS
 from pgm_asc.collect.workspace import Workspace, check_test_allowed
 from pgm_asc.config import ROOT, STUDY
 from pgm_asc.data.bank import N_SAMPLES, exact_groups, load_cohort
@@ -33,15 +34,45 @@ def verdict(text):
     return value == "correct"
 
 
+def judge_choices(ws, questions, follow, answer_format="choice_letter"):
+    from filelock import FileLock
+    from pgm_asc.collect.benchmarks import labels_for_answers
+
+    judge_name = {"python_literal": "exact-python-literal", "python_source": "python-tests",
+                  "trivia_answer": "normalized-alias-match"}.get(answer_format, "exact-choice-letter")
+    identity = digest({"judge": judge_name, "version": 1})
+    with FileLock(str(ws.root / ".judge.lock"), timeout=0):
+        while True:
+            pending = [q for q in questions if not ws.done("judgments", q["question_id"])]
+            for q in pending:
+                qid = q["question_id"]
+                if not ws.done("questions", qid):
+                    continue
+                records = [ws.read("responses", f"{qid}__s{i:03d}") for i in range(N_SAMPLES)]
+                predictions = [r["prediction"] for r in records]
+                reps, groups = exact_groups(predictions)
+                correct = labels_for_answers(q, reps, answer_format)
+                ws.write("judgments", qid, {"question_id": qid, "judge_identity": identity, "representatives": reps,
+                                            "canonical_correct": correct,
+                                            "raw_response_correct": [correct[group] for group in groups]})
+            if not follow or all(ws.done("judgments", q["question_id"]) for q in questions):
+                return
+            time.sleep(5)
+
+
 def judge(model, dataset, split, follow=False, limit=None, memory=0.25, cache_dir=None, allow_test=False):
+    ws = Workspace(model, dataset, split)
+    check_test_allowed(model, dataset, split, allow_test)
+    qs = load_cohort(dataset, split)[:limit]
+    answer_format = STUDY["datasets"][dataset].get("answer_format")
+    if answer_format in DETERMINISTIC_ANSWERS:
+        return judge_choices(ws, qs, follow, answer_format)
+
     from filelock import FileLock
     from huggingface_hub import snapshot_download
     from transformers import AutoTokenizer
     from vllm import LLM, SamplingParams
     spec = STUDY["judge"]
-    ws = Workspace(model, dataset, split)
-    check_test_allowed(model, dataset, split, allow_test)
-    qs = load_cohort(dataset, split)[:limit]
     prompt_file, template_file = XVERIFY / "judge_prompt.py", XVERIFY / "base_template.py"
     if not prompt_file.exists():
         raise SystemExit("xVerify prompts missing: run `python scripts/setup_references.py` first.")

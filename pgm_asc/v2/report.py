@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import csv
+import math
 from pathlib import Path
 
 import numpy as np
 
 from pgm_asc.config import RESULTS
+from pgm_asc.report.style import GRID, INK, METHOD_COLORS, PALETTE, pyplot, save_figure
 from pgm_asc.utils import read_json
 from pgm_asc.v2 import CONFIG
 from pgm_asc.v2.model import readable
@@ -14,12 +16,17 @@ from pgm_asc.v2.model import readable
 NAMES = {"sc": "SC@k", "asc": "ASC", "esc": "ESC", "reasc_offline": "ReASC-off", "reasc_online": "ReASC-on",
          "M0": "M0 (γ stop)", "M1": "M1 PGM (VOI)", "M2": "M2 +confidence", "M3": "M3 +conf +copy",
          "M1_map": "MAP answer", "M1_no_other": "−OTHER", "M1_theta_const": "θ constant", "M1_no_crp": "−CRP (flat wrong)",
-         "M2_map": "M2, MAP answer", "M1_copy": "+copy (text)", "M1_copy_hidden": "+copy (hidden)", "M1_copy_perm": "+copy (permuted)"}
-DATASET = {"math": "MATH500", "gsm8k": "GSM8K", "omnimath": "Omni-MATH"}
-MODEL = {"gemma4b": "Gemma-3-4B", "qwen7b": "Qwen2.5-7B", "llama8b": "Llama-3.1-8B"}
-# Reference categorical palette (fixed order) + neutral gray for the SC@k reference curve.
-SLOTS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
-GRAY, INK, MUTED = "#8a8985", "#0b0b0b", "#52514e"
+         "M2_map": "M2, MAP answer", "M1_copy": "+copy (text)", "M1_copy_hidden": "+copy (hidden)", "M1_copy_perm": "+copy (permuted)",
+         "M2_transition_no_diversity": "M2 + transition (final)", "M2_cluster_gain": "M2 (ridge gain)",
+         "M2_cluster": "Cluster PGM (posterior stop)", "M3_cluster_transition": "M3 (trajectory + transition)",
+         "M2_trajectory": "M2 + trajectory", "M2_transition": "M2 + transition (with diversity)",
+         "v1_mixture": "PGM mixture", "v1_reasc_tuned": "ReASC dev-tuned", "v1_asc_tuned": "ASC dev-tuned"}
+DATASET = {"math": "MATH500", "gsm8k": "GSM8K", "omnimath": "Omni-MATH", "mmlupro": "MMLU-Pro",
+           "arc_challenge": "ARC-Challenge", "cruxeval_o": "CRUXEval-O",
+           "openbookqa": "OpenBookQA", "mbpp_sanitized": "MBPP (sanitized)",
+           "triviaqa": "TriviaQA (closed-book)", "humaneval": "HumanEval", "math_to_omnimath": "MATH → Omni-MATH"}
+MODEL = {"gemma4b": "Gemma-3-4B", "qwen3b": "Qwen2.5-3B", "qwen7b": "Qwen2.5-7B", "llama8b": "Llama-3.1-8B",
+         "mistral12b": "Mistral NeMo 12B"}
 BASELINES = ["asc", "esc", "reasc_offline", "reasc_online"]
 
 
@@ -101,48 +108,82 @@ def table_fits(rs):
     return "\n".join(lines)
 
 
-def figure(rs, series, path, title):
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    plt.rcParams.update({"font.size": 9, "axes.edgecolor": MUTED, "axes.labelcolor": INK, "xtick.color": MUTED,
-                         "ytick.color": MUTED, "axes.spines.top": False, "axes.spines.right": False,
-                         "font.family": "serif", "mathtext.fontset": "stix"})
-    models = list(dict.fromkeys(r["model"] for r in rs))
-    datasets = list(dict.fromkeys(r["dataset"] for r in rs))
-    fig, axes = plt.subplots(len(datasets), len(models), figsize=(3.4 * len(models), 2.8 * len(datasets)), squeeze=False)
+def figure(rs, series, path, title, *, legend_columns=None, cross_fit=True, models_as_rows=False, frontier=False,
+           operating_note=None):
+    plt = pyplot()
+    row_key, column_key = ("model", "dataset") if models_as_rows else ("dataset", "model")
+    rows = list(dict.fromkeys(r[row_key] for r in rs))
+    columns = list(dict.fromkeys(r[column_key] for r in rs))
+    series = [m for m in series if m != "sc"]
+    methods = ["sc", *series]
+    used = {METHOD_COLORS[m] for m in methods if m in METHOD_COLORS}
+    remaining_colors = [c for c in PALETTE if c not in used] or list(PALETTE)
+    colors = {m: METHOD_COLORS.get(m, remaining_colors[i % len(remaining_colors)]) for i, m in enumerate(methods)}
+    ncol = legend_columns or min(5, len(methods))
+    header = .57 + .21 * math.ceil(len(methods) / ncol)
+    height = 2.8 * len(rows) + header
+    fig, axes = plt.subplots(len(rows), len(columns), figsize=(3.4 * len(columns), height), squeeze=False)
+    for ax in axes.flat:
+        ax.set_visible(False)
+    rules = set()
     for r in rs:
-        ax = axes[datasets.index(r["dataset"])][models.index(r["model"])]
+        ax = axes[rows.index(r[row_key]), columns.index(r[column_key])]
+        ax.set_visible(True)
         sc = r["sc16"]["test"]
-        pts = sorted(r["curves"]["test"]["sc"], key=lambda p: p["mean_tokens"])
-        ax.plot([p["mean_tokens"] / sc["mean_tokens"] for p in pts], [100 * p["accuracy"] for p in pts], color=GRAY, lw=1.2,
-                marker="o", ms=3, label="SC@k", zorder=1)
-        for i, m in enumerate(series):
-            pts = sorted(r["curves"]["test"][m], key=lambda p: p["mean_tokens"])
-            ax.plot([p["mean_tokens"] / sc["mean_tokens"] for p in pts], [100 * p["accuracy"] for p in pts], color=SLOTS[i],
-                    lw=2 if i == 0 else 1.3, label=NAMES[m], zorder=3 if i == 0 else 2)
-            sel = r["selected"]["cf_accuracy"][m]["test"]
-            ax.plot(sel["mean_tokens"] / sc["mean_tokens"], 100 * sel["accuracy"], marker="D", ms=6, color=SLOTS[i],
-                    markeredgecolor="white", markeredgewidth=1, zorder=4)
+        curves = r["curves"]["test"]
+        operating_rule = r.get("primary_rule", "cf_accuracy" if cross_fit else "accuracy")
+        rules.add(operating_rule)
+        xs, ys = [], []
+        for m in methods:
+            if m not in curves:
+                continue
+            pts = curves[m]
+            if frontier:
+                # The frontier uses the same SC@1 anchor as the score.
+                anchor = next(p for p in curves["sc"] if p["threshold"] == 1)
+                pts = [*pts, anchor, {**anchor, "mean_tokens": sc["mean_tokens"] * 1.15}]
+            pts = sorted(pts, key=lambda p: p["mean_tokens"])
+            x = [p["mean_tokens"] / sc["mean_tokens"] for p in pts]
+            y = [100 * p["accuracy"] for p in pts]
+            if frontier:
+                y = np.maximum.accumulate(y)
+            primary = bool(series) and m == series[0]
+            label = "SC@16" if m == "sc" and len(curves[m]) == 1 else NAMES.get(m, m)
+            ax.plot(x, y, color=colors[m], lw=2 if primary else 1.15, label=label, zorder=3 if primary else 2,
+                    drawstyle="steps-post" if frontier else "default", marker="o" if m == "sc" and not frontier else None,
+                    ms=5 if len(x) == 1 else 2.5)
+            xs.extend(x)
+            ys.extend(y)
+            selected = r["selected"].get(operating_rule, {}).get(m)
+            if m != "sc" and selected:
+                point = selected["test"]
+                pos = point["mean_tokens"] / sc["mean_tokens"]
+                acc = 100 * point["accuracy"]
+                xs.append(pos)
+                ys.append(acc)
+                ax.plot(pos, acc, marker="D", ms=5.5, color=colors[m], markeredgecolor="white", markeredgewidth=.75, zorder=4)
         ax.set_xscale("log")
-        ax.set_xlim(left=max(.04, min(p["mean_tokens"] for p in r["curves"]["test"]["sc"]) / sc["mean_tokens"] * .8), right=1.15)
-        lo = 100 * min(p["accuracy"] for p in r["curves"]["test"]["sc"])
-        ax.set_ylim(lo - 1, 100 * max(max(p["accuracy"] for p in r["curves"]["test"][m]) for m in series + ["sc"]) + 1)
-        ax.grid(True, color="#e6e5e0", lw=.6)
-        ax.set_title(f"{MODEL.get(r['model'], r['model'])} · {DATASET[r['dataset']]}", fontsize=9, color=INK)
+        ax.set_xlim(min(xs) * .82, max(1.15, max(xs)))
+        ax.set_ylim(min(ys) - 1, max(ys) + 1)
+        ax.grid(True, color=GRID, lw=.6)
+        ax.set_axisbelow(True)
+        ax.set_title(f"{MODEL.get(r['model'], r['model'])} · {DATASET.get(r['dataset'], r['dataset'])}", fontsize=9, color=INK)
         ax.set_xticks([.1, .2, .3, .5, 1])
         ax.set_xticklabels(["10%", "20%", "30%", "50%", "100%"])
         ax.set_xlabel("output tokens (share of SC16)")
         ax.set_ylabel("test accuracy (%)")
-    handles, labels = axes[0][0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="upper center", ncol=len(labels), frameon=False, bbox_to_anchor=(.5, 1.0))
-    fig.suptitle(title + "  (◆ = operating point by 2-fold cross-fitting: fewest tokens with accuracy ≥ SC16 − 1 pp)",
-                 y=1.035, fontsize=9.5, color=INK)
-    fig.tight_layout(rect=(0, 0, 1, .96))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path.with_suffix(".png"), dpi=170, bbox_inches="tight")
-    fig.savefig(path.with_suffix(".svg"), bbox_inches="tight")
-    plt.close(fig)
+    legend = {}
+    for ax in axes.flat:
+        handles, labels = ax.get_legend_handles_labels()
+        legend.update(zip(labels, handles))
+    fig.legend(legend.values(), legend.keys(), loc="upper center", ncol=ncol, frameon=False,
+               bbox_to_anchor=(.5, 1 - .48 / height), borderaxespad=0)
+    selection = {frozenset({"accuracy"}): "dev", frozenset({"cf_accuracy"}): "2-fold test cross-fitting"}.get(
+        frozenset(rules), "2-fold test cross-fitting (MBPP dev for HumanEval)")
+    note = operating_note or f"Accuracy-targeted operating point ({selection})"
+    fig.suptitle(title + f"\n◆ {note}", y=1 - .12 / height, fontsize=10, color=INK)
+    fig.tight_layout(rect=(0, 0, 1, 1 - header / height))
+    save_figure(fig, path)
 
 
 def load_all(methods=None, cells_filter=None):

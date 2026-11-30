@@ -26,5 +26,14 @@
     "revision": "0e9e39f249a16976918f6564b8830bc894c89659",
     "rounded_parameters": 8e9,
     "sampling": {"temperature": 0.6, "top_p": 0.9, "top_k": 0, "repetition_penalty": 1.0}
+  },
+  "mistral12b": {
+    "name": "Mistral NeMo 12B Instruct",
+    "model_id": "mistralai/Mistral-Nemo-Instruct-2407",
+    "revision": "04d8a90549d23fc6bd7f642064003592df51e9b3",
+    "rounded_parameters": 12e9,
+    "v2_only": true,
+    "use_model_sampling_defaults": false,
+    "sampling": {"temperature": 0.7, "top_p": 0.9, "top_k": 0, "repetition_penalty": 1.0}
   }
 }

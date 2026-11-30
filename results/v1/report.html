@@ -491,28 +491,33 @@ function drawScatter() {
   pts.push({k:"sc16", name:"SC16", col:"--sc", kind:"square", r:5, z:2});
   pts.push({k:"reasc_offline", name:"ReASC offline", col:"--s3", kind:"triangle", r:6, z:3});
   pts.push({k:"asc_dev_tuned", name:"ASC dev-tuned", col:"--s2", kind:"diamond", r:5.5, z:3});
-  pts.push({k:"mixture__fixed95", name:"PGM mixture fixed95", col:"--s1", kind:"circle", r:6, hollow:true, z:4});
-  pts.push({k:"mixture__selected", name:"PGM mixture selected", col:"--s1", kind:"circle", r:6.5, z:5});
-  const legend = [["PGM mixture (selected)", css("--s1"), "circle"],["PGM fixed95", css("--s1"), "circle", true],["ASC dev-tuned", css("--s2"), "diamond"],["ReASC offline", css("--s3"), "triangle"],["SC16", css("--sc"), "square"]];
+  pts.push({k:"mixture__fixed95", name:"PGM mixture fixed95", col:"--s1", kind:"diamond", r:6, hollow:true, z:4});
+  pts.push({k:"mixture__selected", name:"PGM mixture selected", col:"--s1", kind:"diamond", r:6.5, z:5});
+  const legend = [["PGM mixture (selected)", css("--s1"), "diamond"],["PGM fixed95", css("--s1"), "diamond", true],["ASC dev-tuned", css("--s2"), "diamond"],["ReASC offline", css("--s3"), "triangle"],["SC16", css("--sc"), "square"]];
   if (showBase) legend.push(["ASC · ESC · ReASC online · ReASC dev-tuned", css("--ink-3"), "triangle", true]);
   if (showAbl) legend.push(["Ablation (selected / fixed95)", css("--abl"), "circle"]);
   document.getElementById("sc-legend").innerHTML = legendHTML(legend);
   const vals = pts.map(p => c.m[p.k]).filter(Boolean);
   const accs = vals.map(v => v[0]), toks = vals.map(v => v[1]);
   let ylo = Math.floor(Math.min(...accs) - 0.5), yhi = Math.ceil(Math.max(...accs) + 0.5);
-  const xmax = Math.ceil(Math.max(...toks) * 1.06 / 1000) * 1000;
+  const xmin = Math.min(...toks) * .82, xmax = Math.max(...toks, c.m.sc16[1] * 1.15);
   const host = document.getElementById("sc-plot"); host.innerHTML = "";
   const W = widthOf(host, 320), H = Math.round(Math.min(460, Math.max(320, W * 0.48))), L = 58, R = 20, T = 14, B = 46;
   const svg = el("svg", {width:W, height:H, viewBox:`0 0 ${W} ${H}`, role:"img", "aria-label":`${cellName(c)} 정확도 대 출력 토큰`}, host);
-  const x = v => L + v / xmax * (W - L - R), y = v => T + (yhi - v) / (yhi - ylo) * (H - T - B);
+  const x = v => L + Math.log(v / xmin) / Math.log(xmax / xmin) * (W - L - R);
+  const y = v => T + (yhi - v) / (yhi - ylo) * (H - T - B);
   const grid = el("g", {class:"grid axis"}, svg);
   const ystep = (yhi - ylo) > 8 ? 2 : (yhi - ylo) > 4 ? 1 : 0.5;
   for (let v = ylo; v <= yhi + 1e-9; v += ystep) { el("line", {x1:L, x2:W-R, y1:y(v), y2:y(v)}, grid); const t = el("text", {x:L-8, y:y(v)+4, "text-anchor":"end"}, grid); t.textContent = v.toFixed(ystep<1?1:0); }
-  const want = Math.max(3, Math.floor((W - L - R) / 90));
-  const xstep = [500, 1000, 2000, 2500, 4000, 5000, 10000].find(s => xmax / s <= want) || 10000;
-  for (let v = 0; v <= xmax; v += xstep) { const t = el("text", {x:x(v), y:H-B+18, "text-anchor":"middle"}, grid); t.textContent = fmt(v); }
+  for (const share of [.1, .2, .3, .5, 1]) {
+    const tokens = share * c.m.sc16[1];
+    if (tokens >= xmin && tokens <= xmax) {
+      const t = el("text", {x:x(tokens), y:H-B+18, "text-anchor":"middle"}, grid);
+      t.textContent = (share * 100) + "%";
+    }
+  }
   el("line", {x1:L, x2:W-R, y1:H-B, y2:H-B, stroke:css("--ink-3")}, svg);
-  const xl = el("text", {x:L+(W-L-R)/2, y:H-6, "text-anchor":"middle", class:"axlabel"}, svg); xl.textContent = "질문당 평균 출력 토큰";
+  const xl = el("text", {x:L+(W-L-R)/2, y:H-6, "text-anchor":"middle", class:"axlabel"}, svg); xl.textContent = "출력 토큰 (SC16 대비, log)";
   const yl = el("text", {x:14, y:T+(H-T-B)/2, "text-anchor":"middle", class:"axlabel", transform:`rotate(-90 14 ${T+(H-T-B)/2})`}, svg); yl.textContent = "정확도 (%)";
   // SC16 accuracy reference and −1 pp band
   const sc = c.m.sc16[0];

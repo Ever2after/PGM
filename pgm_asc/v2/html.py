@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from pgm_asc.config import RESULTS
+from pgm_asc.report.style import METHOD_COLORS, PALETTE
 from pgm_asc.v2 import CONFIG
 from pgm_asc.v2.model import readable
 from pgm_asc.v2.report import DATASET, MODEL, NAMES, cells
@@ -47,6 +48,7 @@ def make_report(path=None, rs=None, extra=()) -> Path:
     rs = cells() if rs is None else rs
     payload = {"cells": [cell_payload(r) for r in rs], "names": NAMES, "primary": CONFIG["primary"],
                "arms": list(CONFIG["arms"]), "baselines": BASELINES, "extra": list(extra),
+               "color_slots": {m: PALETTE.index(c) for m, c in METHOD_COLORS.items() if c in PALETTE},
                "config": {"lambdas": len(CONFIG["lambdas"]), "gammas": len(CONFIG["gammas"]), "sims": CONFIG["voi"]["simulations"],
                           "horizons": CONFIG["voi"]["horizons"], "grid": CONFIG["grid_size"], "budgets": CONFIG["selection"]["budgets"]}}
     data = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)

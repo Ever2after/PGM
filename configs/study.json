@@ -53,6 +53,41 @@
     "omnimath": {
       "name": "Omni-MATH",
       "max_new_tokens": 2048
+    },
+    "mmlupro": {
+      "name": "MMLU-Pro (balanced holdout)",
+      "max_new_tokens": 768,
+      "answer_format": "choice_letter"
+    },
+    "arc_challenge": {
+      "name": "ARC-Challenge",
+      "max_new_tokens": 384,
+      "answer_format": "recovered_choice"
+    },
+    "cruxeval_o": {
+      "name": "CRUXEval-O",
+      "max_new_tokens": 512,
+      "answer_format": "python_literal"
+    },
+    "openbookqa": {
+      "name": "OpenBookQA",
+      "max_new_tokens": 256,
+      "answer_format": "recovered_choice"
+    },
+    "mbpp_sanitized": {
+      "name": "MBPP (sanitized)",
+      "max_new_tokens": 384,
+      "answer_format": "python_source"
+    },
+    "triviaqa": {
+      "name": "TriviaQA (closed-book)",
+      "max_new_tokens": 128,
+      "answer_format": "trivia_answer"
+    },
+    "humaneval": {
+      "name": "HumanEval",
+      "max_new_tokens": 384,
+      "answer_format": "python_source"
     }
   },
   "tasks": {

@@ -92,6 +92,125 @@ def test_baselines_match_v1(data):
             assert fams[fam][key][0][i] == stop and fams[fam][key][1][i] == chosen
 
 
+def test_valid_only_baselines_charge_blanks_but_cannot_stop_on_them():
+    ids = np.array([[0] * 4 + [1] * 12, [0] * 16])
+    x = np.zeros((2, 16, 3))
+    x[:, 0, 0] = 10
+    arrays = {"ids": ids, "valid": ids != 0, "x": x, "correct": np.array([[False, True], [False, False]]),
+              "tokens": np.full(ids.shape, 10)}
+    calibration = {"mean": 0, "std": 1, "gate": 5}
+    assert B.beta_family(arrays, "reasc", calibration)[.95][0][0] == 0
+    assert B.esc_family(arrays)[4][0][0] == 3
+    for family, threshold in [(B.sc_family(arrays, valid_only=True), 16), (B.esc_family(arrays, valid_only=True), 4),
+                              (B.beta_family(arrays, "asc", valid_only=True), .95),
+                              (B.beta_family(arrays, "reasc", calibration, valid_only=True), .95)]:
+        stop, chosen = family[threshold]
+        expected = 15 if threshold == 16 else 7
+        assert stop.tolist() == [expected, 15]
+        assert chosen.tolist() == [1, 0]
+        assert curve(arrays, {threshold: (stop, chosen)})[0]["mean_tokens"] == 5 * (expected + 17)
+
+
+def test_recover_only_explicit_answer_letters():
+    from pgm_asc.collect.extraction import recover_choice_letter
+
+    assert recover_choice_letter(r"\boxed{J. Robin, Dog}", "ABCDEFGHIJ") == "J"
+    assert recover_choice_letter("Reasoning. The correct answer is J, because it matches.", "ABCDEFGHIJ") == "J"
+    assert recover_choice_letter(r"\boxed{0.117} mT, which corresponds to option C.", "ABC") == "C"
+    assert recover_choice_letter("The answer is A or B.", "ABC") == ""
+    assert recover_choice_letter("Consider option A and option B.", "ABC") == ""
+    assert recover_choice_letter("The correct answer is J.", "ABC") == ""
+
+
+def test_transfer_parsers_keep_literal_types_and_reject_executable_predictions():
+    from pgm_asc.collect.extraction import extract_deterministic, literal_answer
+
+    assert literal_answer("{'b': (1, 2), 'a': True}") == literal_answer("{'a': True, 'b': (1, 2)}")
+    assert literal_answer("True") != literal_answer("1")
+    assert literal_answer("[1, 2]") != literal_answer("(1, 2)")
+    assert extract_deterministic("[ANSWER] [1, 2] [/ANSWER]", {}, "python_literal") == literal_answer("[1, 2]")
+    assert extract_deterministic("[ANSWER] sum([1, 2]) [/ANSWER]", {}, "python_literal") == ""
+    assert extract_deterministic("[ANSWER] [1, 2]", {}, "python_literal") == literal_answer("[1, 2]")
+    assert extract_deterministic("[ANSWER] 4 [ANSWER]", {}, "python_literal") == literal_answer("4")
+    assert extract_deterministic('[ANSWER "sample"]', {}, "python_literal") == literal_answer('"sample"')
+    assert extract_deterministic("[ANSWER] `[1, 2]` [/ANSWER]", {}, "python_literal") == literal_answer("[1, 2]")
+    assert extract_deterministic(r"\boxed{B. Oxygen levels increased.}", {"choices": "ABCD"}, "recovered_choice") == "B"
+
+
+def test_python_source_extraction_normalizes_code_without_executing_it():
+    from pgm_asc.collect.extraction import extract_deterministic
+
+    fenced = "Here is the code.\n```python\n# comment\ndef answer(x): return x + 1\n```"
+    source = extract_deterministic(fenced, {}, "python_source")
+    assert source == extract_deterministic("def answer(x):\n    return x+1", {}, "python_source")
+    assert extract_deterministic("```python\ndef answer(x):\n```", {}, "python_source") == ""
+    assert extract_deterministic("```python\nprint('example')\n```", {}, "python_source") == ""
+
+
+def test_trivia_answer_uses_official_normalization_and_final_answer():
+    from pgm_asc.collect.extraction import extract_deterministic, normalize_trivia_answer
+
+    assert normalize_trivia_answer("The_Mother-in-Law’s Tale!") == "mother in law s tale"
+    assert extract_deterministic("Thinking aloud.\n[ANSWER] An Apple [/ANSWER]", {}, "trivia_answer") == "apple"
+    assert extract_deterministic("Answer: Paris.", {}, "trivia_answer") == "paris"
+    assert extract_deterministic("", {}, "trivia_answer") == ""
+
+
+def test_finite_choices_put_correct_prior_mass_on_unseen_options():
+    from pgm_asc.v2.model import init_params
+
+    spec = Spec(theta="const", wrong="finite", x="none", copy="none")
+    ids = np.array([[0, 1, 2] + [2] * 13])
+    arrays = {"ids": ids, "valid": np.ones_like(ids, dtype=bool), "n_choices": np.array([3])}
+    params = init_params(spec, 0)
+    p = posterior(params, spec, arrays, {})
+    assert np.allclose(p.post.sum(2), 1.)
+    assert p.post[0, 0, 0] == pytest.approx(.5)
+    assert p.post[0, 0, OTHER] == pytest.approx(.5)
+    assert not p.allowed[0, 2:, OTHER].any()
+    values = voi(params, spec, arrays, p, key="finite-test", blank_rate=.3)
+    assert values.shape == (1, 15) and np.isfinite(values).all()
+
+
+def test_predictive_blanks_update_accuracy_without_joining_a_cluster():
+    from pgm_asc.v2.voi import _count_ll
+
+    counts = np.array([[2, 1, 0]])
+    q = np.array([.25, .5])
+    lq, l1q = np.log(q), np.log1p(-q)
+    lt = np.zeros_like(q)
+    lgt = np.log(np.arange(1, 5))[:, None].cumsum(0) - np.log(np.arange(1, 5))[:, None]
+    valid = _count_ll(counts, np.array([3]), lq, l1q, lt, lgt, 0., True)
+    with_blank = _count_ll(counts, np.array([3]), lq, l1q, lt, lgt, 0., True, blanks=1)
+    assert np.allclose(with_blank - valid, l1q)
+
+
+def test_relative_evidence_discards_global_shift_and_single_vote():
+    from pgm_asc.v2.model import relative_evidence
+
+    counts = np.array([[2, 1, 0], [1, 0, 0]])
+    sums = np.array([[1., -.2, 0.], [8., 0., 0.]])
+    evidence = relative_evidence(counts, sums, .5)
+    assert np.allclose(evidence, relative_evidence(counts, sums + 12 * counts, .5))
+    assert np.allclose(evidence[1], 0.)
+
+
+def test_independent_concentration_regimes_reduce_to_constant_at_zero_spread():
+    from pgm_asc.v2.model import Grid, init_params, log_prior
+
+    ids = np.array([[0, 1, 2] + [2] * 13])
+    arrays = {"ids": ids, "valid": np.ones_like(ids, dtype=bool)}
+    const = Spec(theta="const", x="none", copy="none")
+    regimes = Spec(theta="mixture", x="none", copy="none")
+    fixed = init_params(const, 0)
+    mixture = init_params(regimes, 0)
+    mixture["t1"] = mixture["t1"].detach() * 0
+    reference = posterior(fixed, const, arrays, {})
+    assert np.allclose(reference.post, posterior(mixture, regimes, arrays, {}).post)
+    prior = log_prior(fixed, Grid()).detach().numpy()[None, :]
+    assert np.allclose(reference.post, posterior(fixed, const, arrays, {}, question_log_prior=prior).post)
+
+
 def test_pipeline_on_synthetic_bank(study):
     """prepare -> run on the tiny synthetic bank of conftest; nothing is written inside the repository."""
     import importlib

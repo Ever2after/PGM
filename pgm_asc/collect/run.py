@@ -7,9 +7,10 @@ import subprocess
 import sys
 import time
 
+from pgm_asc.collect.extraction import DETERMINISTIC_ANSWERS
 from pgm_asc.collect.workspace import Workspace
-from pgm_asc.config import ARTIFACTS, ROOT
-from pgm_asc.data.bank import load_cohort
+from pgm_asc.config import ARTIFACTS, ROOT, STUDY
+from pgm_asc.data.bank import SPLIT_ORDER, load_cohort
 from pgm_asc.utils import log
 
 
@@ -17,10 +18,15 @@ def collect_split(model, dataset, split, gpus=(0, 1, 2, 3), limit=None, memory=0
     """Run the four stage workers for one split and wait until every question is judged."""
     common = ["--model", model, "--dataset", dataset, "--split", split, "--memory", str(memory)]
     common += (["--limit", str(limit)] if limit else []) + (["--allow-test"] if allow_test else [])
-    stages = [("generate_shard0", gpus[0], ["generate", "--shard", "0", "--shards", "2"]),
-              ("generate_shard1", gpus[1], ["generate", "--shard", "1", "--shards", "2"]),
-              ("features", gpus[2], ["features", "--follow"]),
-              ("judge", gpus[3], ["judge", "--follow"])]
+    if STUDY["datasets"][dataset].get("answer_format") in DETERMINISTIC_ANSWERS:
+        if len(gpus) < 2 or len(set(gpus)) != len(gpus):
+            raise ValueError("Deterministic-answer collection requires at least two distinct GPUs")
+        gen_gpus, feature_gpu, judge_gpu = gpus[:-1], gpus[-1], ""
+    else:
+        gen_gpus, feature_gpu, judge_gpu = gpus[:2], gpus[2], gpus[3]
+    stages = [(f"generate_shard{i}", gpu, ["generate", "--shard", str(i), "--shards", str(len(gen_gpus))])
+              for i, gpu in enumerate(gen_gpus)]
+    stages += [("features", feature_gpu, ["features", "--follow"]), ("judge", judge_gpu, ["judge", "--follow"])]
     logs = ARTIFACTS / "work" / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     workers = []
@@ -62,6 +68,18 @@ def collect_split(model, dataset, split, gpus=(0, 1, 2, 3), limit=None, memory=0
 def run_pipeline(model, dataset, gpus=(0, 1, 2, 3), memory=0.25, limit=None):
     """Fitting banks -> pack -> fit policy -> test bank -> pack -> evaluate (and MATH->Omni transfer when available)."""
     from pgm_asc.collect.pack import pack
+    if STUDY["datasets"][dataset].get("answer_format") in DETERMINISTIC_ANSWERS:
+        from pgm_asc.collect.benchmarks import EXTENDED_DATASETS, prepare_replay
+
+        splits = ("test",) if dataset == "humaneval" else SPLIT_ORDER
+        for split in splits:
+            collect_split(model, dataset, split, gpus, limit, memory, allow_test=True)
+        if limit is None:
+            pack(model, dataset, splits)
+            if dataset in EXTENDED_DATASETS:
+                prepare_replay(model, dataset)
+        return
+
     from pgm_asc.config import Cell, policy_path
     from pgm_asc.evaluate import evaluate_cell
     from pgm_asc.fit import fit_cell

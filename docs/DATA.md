@@ -1,9 +1,31 @@
 # Released data and artifacts
 
-Everything needed to replay, refit or extend the study is in the Hugging Face dataset
-[`Ever2after/PGM-artifacts`](https://huggingface.co/datasets/Ever2after/PGM-artifacts). The layout on the Hub and
-under the local `artifacts/` directory is identical, so `pgm download` simply mirrors it. There are 97
-files instead of one file per response.
+## Final study inputs
+
+The CPU replay looks under `artifacts/v2/` or the equivalent path under `PGM_ARTIFACTS`, then under the repository's `replay/` directory. Each file records the response order, allowed candidates, answer labels, self-certainty and token costs. The final study records the SHA256 of every input in its per-cell result.
+
+| Input | Source |
+|---|---|
+| `{llama8b,qwen7b}_{math,omnimath}.npz` | Published in the [Hugging Face math release](https://huggingface.co/datasets/Ever2after/PGM-artifacts) |
+| `{llama8b,qwen7b}_{openbookqa,mbpp_sanitized,humaneval,triviaqa}.npz` | Frozen compact banks in [`replay/`](../replay/) |
+| `traces/<model>_<dataset>.npz` | Optional historical M1 traces for the released math banks |
+| `standardized/<model>_mmlupro.npz` | Reparsed MMLU-Pro inputs for historical comparisons |
+
+The extended compact banks do not need hidden states or text similarity. OpenBookQA uses normalized choice letters. TriviaQA uses normalized aliases. MBPP and HumanEval use the benchmark's Python tests. HumanEval's bank contains the MBPP train, calibration and dev splits and the HumanEval test split.
+
+```bash
+pgm collect cohort --dataset openbookqa
+pgm collect run --model llama8b --dataset openbookqa --gpus 0,1,2,3
+pgm collect compact --model llama8b --dataset openbookqa
+```
+
+The `compact` command rebuilds the replay input from an existing complete response workspace. For HumanEval, prepare the same model's MBPP compact input first. Reuse the frozen banks for an exact reproduction of the reported numbers. Collecting new model responses produces a new bank.
+
+## Published math artifacts
+
+The historical math artifacts are in the Hugging Face dataset
+[`Ever2after/PGM-artifacts`](https://huggingface.co/datasets/Ever2after/PGM-artifacts).
+`pgm download` mirrors its layout under `artifacts/`.
 
 ```text
 manifest.json                         size and SHA256 of every file (pgm verify)

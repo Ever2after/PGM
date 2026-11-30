@@ -60,7 +60,13 @@ def cmd_manifest(_):
 
 def cmd_collect(a):
     kwargs = {"limit": a.limit, "memory": a.memory}
-    if a.stage == "run":
+    if a.stage == "cohort":
+        from pgm_asc.collect.benchmarks import prepare_cohort
+        prepare_cohort(a.dataset)
+    elif a.stage == "compact":
+        from pgm_asc.collect.benchmarks import prepare_replay
+        print(prepare_replay(a.model, a.dataset))
+    elif a.stage == "run":
         from pgm_asc.collect.run import run_pipeline
         run_pipeline(a.model, a.dataset, tuple(int(g) for g in a.gpus.split(",")), a.memory, a.limit)
     elif a.stage == "pack":
@@ -121,6 +127,25 @@ def cmd_v2(a):
         report(a.methods)
 
 
+def cmd_study(a):
+    from pathlib import Path
+
+    from pgm_asc.v2.study import DATASETS, MODELS, OUTPUT, run
+
+    models, datasets = a.models or MODELS, a.datasets or DATASETS
+    if a.stage == "run":
+        run(models, datasets, workers=a.workers)
+        return
+
+    from pgm_asc.v2.study_report import load_cells, plot, report
+
+    results = load_cells(models, datasets)
+    if a.stage == "report":
+        report(results, Path(a.out) if a.out else OUTPUT)
+    else:
+        plot(results, a.out, frontier=a.frontier)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="pgm", description="PGM adaptive self-consistency: data, fitting, evaluation, reports.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -151,11 +176,11 @@ def main(argv=None):
     sub.add_parser("manifest", help="(maintainers) hash artifacts into manifest.json before uploading").set_defaults(run=cmd_manifest)
 
     p = sub.add_parser("collect", help="build a new response bank on GPUs")
-    p.add_argument("stage", choices=["run", "generate", "features", "judge", "pack"])
-    p.add_argument("--model", required=True, choices=list(MODELS))
+    p.add_argument("stage", choices=["cohort", "run", "generate", "features", "judge", "pack", "compact"])
+    p.add_argument("--model", choices=list(MODELS))
     p.add_argument("--dataset", required=True, choices=DATASETS)
     p.add_argument("--split", choices=["calibration", "train", "dev", "test"])
-    p.add_argument("--gpus", default="0,1,2,3", help="run: generation, generation, teacher forcing, judge")
+    p.add_argument("--gpus", default="0,1,2,3", help="run: generation, generation, teacher forcing, judge; choice-letter datasets use the last GPU for teacher forcing and all others for generation")
     p.add_argument("--shard", type=int, default=0)
     p.add_argument("--shards", type=int, default=2)
     p.add_argument("--memory", type=float, default=0.25, help="GPU memory fraction per worker (0.5 for Llama-3.1-8B on Omni-MATH)")
@@ -164,7 +189,16 @@ def main(argv=None):
     p.add_argument("--allow-test", action="store_true", help="collect a test bank before any policy is fitted")
     p.set_defaults(run=cmd_collect)
 
-    p = sub.add_parser("v2", help="PGM v2 (main study): prepare, run, rescore, method, plot, report (CPU)",
+    p = sub.add_parser("study", help="final M2 study and historical PGM comparisons (CPU)")
+    p.add_argument("stage", choices=["run", "report", "plot"])
+    p.add_argument("--models", nargs="+", choices=list(MODELS))
+    p.add_argument("--datasets", nargs="+", choices=DATASETS)
+    p.add_argument("--workers", type=int, default=6)
+    p.add_argument("--out", help="plot: output filename stem | report: output directory")
+    p.add_argument("--frontier", action="store_true", help="plot: draw best accuracy at or below the token budget")
+    p.set_defaults(run=cmd_study)
+
+    p = sub.add_parser("v2", help="historical M1 study: prepare, run, rescore, method, plot, report (CPU)",
                        description="prepare: compact inputs from the banks | run: fit + replay every arm and baseline | "
                                    "rescore: re-run the evaluation protocol from saved traces | method: evaluate a new method "
                                    "(--plugin or --csv) | plot: one accuracy-token figure | report: tables, figures, report.html")
@@ -184,8 +218,18 @@ def main(argv=None):
     p.set_defaults(run=cmd_v2)
 
     args = parser.parse_args(argv)
-    if args.command == "collect" and args.stage in ("generate", "features", "judge") and not args.split:
-        parser.error("--split is required for this stage")
+    if args.command == "collect":
+        if args.stage != "cohort" and not args.model:
+            parser.error("--model is required for this stage")
+        if args.stage in ("generate", "features", "judge") and not args.split:
+            parser.error("--split is required for this stage")
+    if args.command == "study":
+        if args.workers < 1:
+            parser.error("--workers must be at least 1")
+        if args.stage == "plot" and not args.out:
+            parser.error("study plot requires --out")
+        if args.stage == "report" and (args.models or args.datasets) and not args.out:
+            parser.error("study report with model or dataset filters requires a separate --out directory")
     args.run(args)
 
 

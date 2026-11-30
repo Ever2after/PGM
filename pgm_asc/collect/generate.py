@@ -12,7 +12,7 @@ import time
 
 from filelock import FileLock
 
-from pgm_asc.collect.extraction import confidence_groups, prediction, self_certainty
+from pgm_asc.collect.extraction import DETERMINISTIC_ANSWERS, confidence_groups, extract_deterministic, prediction, self_certainty
 from pgm_asc.collect.workspace import Workspace, check_test_allowed
 from pgm_asc.config import MODELS, STUDY
 from pgm_asc.data.bank import N_SAMPLES, load_cohort
@@ -71,9 +71,13 @@ def make_record(q, index, output, prompt, tok, seconds, identity):
             "request_seed": request_seed(q["question_id"], index, "body")}
 
 
-def generate(model, dataset, split, shard=0, shards=2, limit=None, memory=0.25, cache_dir=None, allow_test=False):
+def generate(model, dataset, split, shard=0, shards=2, limit=None, memory=0.25, cache_dir=None, allow_test=False,
+             *, engine_factory=engine):
     spec = MODELS[model]
-    max_new = STUDY["datasets"][dataset]["max_new_tokens"]
+    dataset_spec = STUDY["datasets"][dataset]
+    max_new = dataset_spec["max_new_tokens"]
+    answer_format = dataset_spec.get("answer_format")
+    deterministic = answer_format in DETERMINISTIC_ANSWERS
     ws = Workspace(model, dataset, split)
     check_test_allowed(model, dataset, split, allow_test)
     qs = load_cohort(dataset, split)[:limit]
@@ -83,17 +87,22 @@ def generate(model, dataset, split, shard=0, shards=2, limit=None, memory=0.25, 
         pending = [q for q in qs if not ws.done("questions", q["question_id"])]
         if not pending:
             return
-        llm, tok = engine(spec["model_id"], spec["revision"], 64 if omni else 128, memory, cache_dir)
-        params = llm.get_default_sampling_params()
+        llm, tok = engine_factory(spec["model_id"], spec["revision"], 64 if omni else 128, memory, cache_dir)
+        params = copy.deepcopy(llm.get_default_sampling_params())
+        check_defaults = spec.get("use_model_sampling_defaults", True)
         for key, value in spec["sampling"].items():
-            if getattr(params, key) != value:
+            if check_defaults and getattr(params, key) != value:
                 raise ValueError(f"Model default {key}={getattr(params, key)} differs from configs/models.json ({value})")
+            if not check_defaults:
+                setattr(params, key, value)
         params.max_tokens, params.logprobs, params.prompt_logprobs = max_new, TOP_LOGPROBS, 0
-        ep = llm.get_default_sampling_params()
+        ep = copy.deepcopy(llm.get_default_sampling_params())
         ep.max_tokens = 128
         definition = {"model_id": spec["model_id"], "revision": spec["revision"], "sampling": spec["sampling"], "max_tokens": max_new,
                       "dataset": dataset, "extraction_max_tokens": 128, "logprobs": TOP_LOGPROBS, "vllm": importlib.metadata.version("vllm"),
                       "shards": shards, "request_seed": "hash(seed0,question_id,sample_index,body/inline/final) mod (2**31-1)"}
+        if deterministic:
+            definition.update(extraction_max_tokens=0, answer_format=answer_format, cohort=digest(qs))
         identity = digest(definition)
         manifest = ws.root / "generation_manifests" / f"shard{shard}.json"
         if manifest.exists() and read_json(manifest)["identity"] != identity:
@@ -120,6 +129,11 @@ def generate(model, dataset, split, shard=0, shards=2, limit=None, memory=0.25, 
         def extract(pairs, phase):
             if not pairs:
                 return
+            if deterministic:
+                for q, r in pairs:
+                    answer = extract_deterministic(r["text"], q, answer_format)
+                    r["extraction_" + phase] = {"text": answer, "input_tokens": 0, "output_tokens": 0, "seconds_share": 0.0}
+                return
             prompts = [render(tok, extraction_prompt(q["problem"], r["text"], dataset)) for q, r in pairs]
             sampling = []
             for q, r in pairs:
@@ -142,6 +156,7 @@ def generate(model, dataset, split, shard=0, shards=2, limit=None, memory=0.25, 
                 for q, r in zip(chunk, sample([(q, 0) for q in chunk])):
                     ws.write("first", q["question_id"], r)
         step = 4 if omni else 8
+        completed = len(qs) - len(pending)
         for offset in range(0, len(pending), step):
             batch = pending[offset:offset + step]
             group, requests, new = {}, [], []
@@ -165,12 +180,12 @@ def generate(model, dataset, split, shard=0, shards=2, limit=None, memory=0.25, 
                     raise ValueError("Incomplete question/sample order")
                 for r in records:
                     r["pred"] = r["extraction_final"]["text"].strip()
-                    r["prediction"] = prediction(r["text"], r["pred"], dataset)
+                    r["prediction"] = r["pred"] if deterministic else prediction(r["text"], r["pred"], dataset)
                     chat = [{"role": "user", "content": q["problem"]}, {"role": "assistant", "content": r["text"]}]
                     r["reference_chat_tokens"] = len(tok.encode(tok.apply_chat_template(chat, tokenize=False, add_generation_prompt=False),
                                                                  add_special_tokens=False))
                     ws.write("responses", r["response_id"], r)
                 ws.write("questions", q["question_id"], {"question_id": q["question_id"], "responses": N_SAMPLES,
                                                           "generation_identity": identity, "completed_at": utc_now()})
-            log("generated", model=model, dataset=dataset, split=split, shard=shard,
-                complete=sum(ws.done("questions", q["question_id"]) for q in qs), total=len(qs))
+            completed += len(batch)
+            log("generated", model=model, dataset=dataset, split=split, shard=shard, complete=completed, total=len(qs))

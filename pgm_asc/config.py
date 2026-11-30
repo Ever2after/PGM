@@ -54,7 +54,7 @@ class Cell:
 
 def cells(model: str | None = None, task: str | None = None) -> list[Cell]:
     return [Cell(m, t) for m in MODELS for t in STUDY["tasks"]
-            if (model is None or m == model) and (task is None or t == task)]
+            if not MODELS[m].get("v2_only", False) and (model is None or m == model) and (task is None or t == task)]
 
 
 def fitted_cells() -> list[Cell]:

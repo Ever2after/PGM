@@ -58,13 +58,18 @@ def online_calibrate(first_scores, target=.9):
                     "weights": gmm.weights_.tolist(), "converged": bool(gmm.converged_)}}
 
 
-def trace(predictions, bottom_scores, method, calibration=None):
+def trace(predictions, bottom_scores, method, calibration=None, valid=None):
     """Chosen candidate and Beta top-two confidence after each response (ASC, or ReASC-weighted)."""
     _, ids = exact_groups(predictions)
     n = len(ids)
+    can_stop = np.ones(n, dtype=bool) if valid is None else np.asarray(valid, dtype=bool)
     weights = np.zeros(n)
     choices, confidences = [], []
     for i, label in enumerate(ids):
+        if not can_stop[i]:
+            choices.append(choices[-1] if choices else int(ids[0]))
+            confidences.append(confidences[-1] if confidences else 0.)
+            continue
         value = 1.
         if method == "reasc":
             z = (bottom_scores[i] - calibration["mean"]) / calibration["std"]
@@ -80,7 +85,7 @@ def trace(predictions, bottom_scores, method, calibration=None):
             prob = 1.
         choices.append(chosen)
         confidences.append(prob)
-    return {"chosen": np.asarray(choices), "confidence": np.asarray(confidences), "can_stop": np.ones(n, dtype=bool)}
+    return {"chosen": np.asarray(choices), "confidence": np.asarray(confidences), "can_stop": can_stop}
 
 
 def decide(predictions, bottom_scores, method, calibration=None):

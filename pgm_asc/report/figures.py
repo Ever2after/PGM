@@ -3,14 +3,12 @@ from __future__ import annotations
 
 import json
 
-import matplotlib
+from matplotlib.lines import Line2D
+from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator, NullLocator
 
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
-from matplotlib.lines import Line2D  # noqa: E402
-from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator, NullLocator  # noqa: E402
-
-from pgm_asc.config import RESULTS_V1 as RESULTS  # noqa: E402
+from pgm_asc.config import RESULTS_V1 as RESULTS
+from pgm_asc.report.style import GRID, INK, METHOD_COLORS, MUTED, PALETTE, SURFACE, pyplot, save_figure
+from pgm_asc.v2.report import figure
 
 MODELS = (("gemma4b", "Gemma-3-4B-IT"), ("qwen3b", "Qwen2.5-3B-Instruct"), ("qwen7b", "Qwen2.5-7B-Instruct"),
           ("llama8b", "Llama-3.1-8B-Instruct"))
@@ -20,12 +18,10 @@ SECTIONS = (("", "in-domain", (("math", "MATH500"), ("gsm8k", "GSM8K"), ("omnima
 PGM = "mixture_s42__selected"
 
 # Validated categorical slots 1-3 (all-pairs, light surface); shapes are the secondary encoding.
-SURFACE, INK, INK2, MUTED, GRID, AXIS = "#fcfcfb", "#0b0b0b", "#52514e", "#898781", "#e1e0d9", "#c3c2b7"
-BASELINES = (("sc16", "SC16", "#2a78d6", "o"),
-             ("reasc_offline", "ReASC offline", "#eb6834", "s"),
-             ("reasc_dev_tuned", "ReASC dev-tuned", "#1baf7a", "D"))
-OTHER = (("asc", "ASC", "^"), ("esc", "ESC", "v"), ("reasc_online", "ReASC online", "<"),
-         ("asc_dev_tuned", "ASC dev-tuned", ">"))
+INK2 = MUTED
+BASELINES = (("sc16", "SC16", METHOD_COLORS["sc"], "o"),
+             ("reasc_offline", "ReASC offline", METHOD_COLORS["reasc_offline"], "s"),
+             ("reasc_dev_tuned", "ReASC dev-tuned", PALETTE[2], "D"))
 # Ablation figure: color = method family (slots 1-2), shape = arm within the family, fill = operating point.
 STRUCTURE = ("#2a78d6", (("uniform", "Uniform mixture", "o"), ("random", "Matched random", "s"), ("alpha1", "Alpha = 1", "D"),
                          ("single_partition", "Single partition", "^"), ("all_one", "All-one", "v"),
@@ -37,15 +33,6 @@ REFERENCES = (("sc16", "SC16", "o"), ("reasc_offline", "ReASC offline", "s"),
 FOOT = ("Primary seed 42; PGM mixture at its dev-selected threshold. Output tokens include both answer-extraction passes "
         "and exclude input processing and the teacher-forcing feature pass.\nIn-domain Omni-MATH heads are fitted on "
         "Omni-MATH; transfer panels apply each model's saved MATH policy to the same Omni test responses.")
-
-plt.rcParams.update({
-    "font.family": "sans-serif", "font.sans-serif": ["Liberation Sans", "DejaVu Sans"],
-    "font.size": 9, "axes.edgecolor": AXIS, "axes.linewidth": 0.8, "axes.labelcolor": INK2,
-    "xtick.color": MUTED, "ytick.color": MUTED, "xtick.labelcolor": INK2, "ytick.labelcolor": INK2,
-    "figure.facecolor": SURFACE, "axes.facecolor": SURFACE, "savefig.facecolor": SURFACE,
-    "svg.fonttype": "none", "pdf.fonttype": 42,
-})
-
 
 def style(ax, grid_axis="x"):
     for side in ("top", "right"):
@@ -73,6 +60,7 @@ def ratio_label(value, _):
 
 
 def delta_figure(metrics, out, evals, suffix, heading):
+    plt = pyplot()
     rows = deltas(metrics, evals)
     fig, (acc, tok) = plt.subplots(1, 2, figsize=(11, 2.2 + 0.5 * len(rows)), sharey=True, gridspec_kw={"wspace": 0.08})
     offsets = (-0.24, 0.0, 0.24)
@@ -128,6 +116,7 @@ def panels(evals, panel_w, panel_h, header_in, left_in=1.3, footer_in=0.9):
 
     Header/footer bands are fixed in inches so titles and legends never collide with panels.
     """
+    plt = pyplot()
     single = len(evals) == 1
     rows, cols = (1, len(MODELS)) if single else (len(MODELS), len(evals))
     width, height = left_in + 0.3 + cols * panel_w, header_in + footer_in + rows * panel_h
@@ -146,48 +135,35 @@ def panels(evals, panel_w, panel_h, header_in, left_in=1.3, footer_in=0.9):
 
 def finish_panel(ax, title, ylabel, bottom):
     ax.yaxis.set_major_locator(MaxNLocator(nbins=4, steps=[1, 2, 2.5, 5, 10]))
-    ax.xaxis.set_major_locator(MaxNLocator(nbins=5, steps=[1, 2, 5, 10]))
-    ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}k"))
+    ax.set_xscale("log")
+    ax.xaxis.set_major_locator(FixedLocator([.1, .2, .3, .5, 1]))
+    ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:.0%}"))
     ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}%"))
     if title:
         ax.set_title(title, fontsize=10.5, fontweight="bold", color=INK, loc="left")
     if ylabel:
         ax.set_ylabel(ylabel, color=INK, fontweight="bold", labelpad=8)
     if bottom:
-        ax.set_xlabel("Mean output tokens per question")
+        ax.set_xlabel("output tokens (share of SC16)")
 
 
 def tradeoff_figure(metrics, out, evals, suffix, heading):
-    fig, cells, (x0, header, height) = panels(evals, 3.6, 2.5, header_in=1.3)
-    for ax, key, title, ylabel, bottom in cells:
-        style(ax, grid_axis="both")
-        s = metrics[key]["summary"]
-        point = lambda name: (s[name]["mean_output_tokens"] / 1000, s[name]["correct"] * 100)
-        for name, _, marker in OTHER:
-            ax.plot(*point(name), marker=marker, markersize=6.5, markerfacecolor=SURFACE,
-                    markeredgecolor=MUTED, markeredgewidth=1.1, linestyle="none")
-        for name, _, color, marker in BASELINES:
-            ax.plot(*point(name), marker=marker, color=color, markersize=7.5, markeredgecolor=SURFACE,
-                    markeredgewidth=1.2, linestyle="none")
-        ax.plot(*point(PGM), marker="*", color=INK, markersize=13, markeredgecolor=SURFACE,
-                markeredgewidth=1.0, linestyle="none", zorder=5)
-        ax.margins(x=0.12, y=0.18)
-        finish_panel(ax, title, ylabel, bottom)
-    top = lambda inches: 1 - inches / height
-    handles = [Line2D([], [], marker="*", color=INK, markersize=12, markeredgecolor=SURFACE, linestyle="none",
-                      label="PGM mixture")]
-    handles += [Line2D([], [], marker=m, color=c, markersize=7.5, markeredgecolor=SURFACE, linestyle="none", label=l)
-                for _, l, c, m in BASELINES]
-    handles += [Line2D([], [], marker=m, markerfacecolor=SURFACE, markeredgecolor=MUTED, color=MUTED, markersize=6.5,
-                       linestyle="none", label=l) for _, l, m in OTHER]
-    fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(x0, top(0.75)), ncol=8,
-               frameon=False, fontsize=9, labelcolor=INK2, handletextpad=0.3, columnspacing=1.3)
-    fig.suptitle(f"Accuracy vs. output tokens ({heading}): up and to the left is better",
-                 x=x0, y=top(0.15), ha="left", va="top", fontsize=13, fontweight="bold", color=INK)
-    fig.text(x0, top(0.5), "Each panel has its own axes. SC16 always uses 16 responses; adaptive methods stop early.",
-             ha="left", va="top", color=INK2, fontsize=9)
-    fig.text(x0, 0.15 / height, FOOT, ha="left", va="bottom", color=MUTED, fontsize=7.5)
-    save(fig, out / f"accuracy_vs_tokens{suffix}")
+    methods = {"v1_mixture": PGM, "asc": "asc", "esc": "esc", "reasc_offline": "reasc_offline",
+               "reasc_online": "reasc_online", "v1_reasc_tuned": "reasc_dev_tuned", "v1_asc_tuned": "asc_dev_tuned",
+               "sc": "sc16"}
+    results = []
+    for model, _ in MODELS:
+        for task, _ in evals:
+            evaluation = metrics[f"{model}_{task}"]
+            selected = {method: {"test": {"mean_tokens": evaluation["summary"][key]["mean_output_tokens"],
+                                           "accuracy": evaluation["summary"][key]["correct"]}}
+                        for method, key in methods.items()}
+            curves = {m: [p["test"]] for m, p in selected.items()}
+            curves["v1_mixture"] = evaluation["threshold_curves"]["mixture_s42"]
+            results.append({"model": model, "dataset": task, "sc16": selected["sc"],
+                            "curves": {"test": curves}, "selected": {"accuracy": selected}})
+    figure(results, list(methods), out / f"accuracy_vs_tokens{suffix}", f"PGM v1 ({heading})", cross_fit=False,
+           models_as_rows=len(evals) > 1, operating_note="Reported operating point (dev for the PGM mixture)")
 
 
 def ablation_figure(metrics, out, evals, suffix, heading):
@@ -195,7 +171,7 @@ def ablation_figure(metrics, out, evals, suffix, heading):
     for ax, key, title, ylabel, bottom in cells:
         style(ax, grid_axis="both")
         s = metrics[key]["summary"]
-        point = lambda name: (s[name]["mean_output_tokens"] / 1000, s[name]["correct"] * 100)
+        point = lambda name: (s[name]["mean_output_tokens"] / s["sc16"]["mean_output_tokens"], s[name]["correct"] * 100)
         for name, _, marker in REFERENCES:
             ax.plot(*point(name), marker=marker, color="#b5b3ac", markersize=6, markeredgecolor=SURFACE,
                     markeredgewidth=0.8, linestyle="none", zorder=2)
@@ -247,9 +223,7 @@ def ablation_figure(metrics, out, evals, suffix, heading):
 
 
 def save(fig, stem):
-    for suffix in (".png", ".svg"):
-        fig.savefig(stem.with_suffix(suffix), dpi=200)
-    plt.close(fig)
+    save_figure(fig, stem, tight=False)
     print(f"Wrote {stem}.png/.svg")
 
 

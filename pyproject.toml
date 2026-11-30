@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pgm-asc"
 version = "2.0.0"
-description = "When to stop sampling in adaptive self-consistency: a small generative PGM with value-of-information stopping, baselines, and replayable response banks"
+description = "Adaptive self-consistency with an answer-cluster PGM, transition-based stopping, and replayable response banks"
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{name = "ever2after"}]
