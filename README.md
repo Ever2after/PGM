@@ -6,7 +6,7 @@ The final setting uses an `OTHER` state for an unseen correct answer, forecasts 
 
 [Method](docs/METHOD.md) · [Evaluation protocol](docs/PROTOCOL.md) · [Final results](results/final/README.md) · [Data](docs/DATA.md) · [Historical M1 study](results/v2/README.md) · [Historical v1 study](docs/v1/README.md)
 
-![Test accuracy against output tokens for the 12 final model–benchmark combinations](results/final/figures/accuracy_vs_tokens.svg)
+![Test accuracy against output tokens for final M2 and SC, ASC, ESC and ReASC](results/final/figures/accuracy_vs_tokens.svg)
 
 ## Results
 
@@ -21,6 +21,12 @@ The main comparison covers Llama-3.1-8B-Instruct and Qwen2.5-7B-Instruct on MATH
 | M1 with simulated value of information | 62.93 | 62.31% | 25.40% |
 
 The frontier averages the best test accuracy at each of 60 output-token budgets from SC@2 to SC@16. Diamonds mark the accuracy-targeted operating point selected by two-fold test cross-fitting, or on MBPP dev for HumanEval. The averages weight the 12 model–benchmark combinations equally.
+
+### Step frontier
+
+Each step shows the best test accuracy reachable within the given output-token budget.
+
+![Step frontier for final M2 and SC, ASC, ESC and ReASC](results/final/figures/frontier_accuracy_vs_tokens.svg)
 
 In the final model, replacing gain-based stopping with a posterior threshold lowers the frontier by 1.73 percentage points. Removing candidate votes or self-certainty lowers it by 1.39 or 1.07 points, respectively. With the same candidate selector, the transition classifier uses about 1.8% fewer output tokens than ridge gain regression at the accuracy-targeted operating point. The accuracy difference remains uncertain. [Ablation figure](results/final/figures/ablation.svg) · [Ablation data](results/final/ablation.csv)
 

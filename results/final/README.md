@@ -21,6 +21,12 @@ The table gives equal weight to each model and benchmark. Accuracy and tokens re
 
 [Operating points and frontier scores](summary.csv) · [Per-cell results](cells/)
 
+## Step frontier
+
+Each step shows the best test accuracy reachable within the given output-token budget.
+
+![Best test accuracy within each output-token budget](figures/frontier_accuracy_vs_tokens.svg)
+
 ## Ablations
 
 ![Frontier changes](figures/ablation.svg)

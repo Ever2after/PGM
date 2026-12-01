@@ -1,0 +1,429 @@
+\documentclass{article}
+\usepackage[T1]{fontenc}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath,amssymb}
+\usepackage{hyperref}
+\usepackage{icml2026}
+
+\icmltitlerunning{Expected-Gain Self-Consistency}
+\newcommand{\other}{\text{\textsc{Other}}}
+\newcommand{\egsc}{\textsc{EGSC}}
+
+\begin{document}
+\twocolumn[
+\icmltitle{Expected-Gain Self-Consistency for Token-Efficient Sampling}
+\begin{icmlauthorlist}
+  \icmlauthor{Anonymous Authors}{anon}
+\end{icmlauthorlist}
+\icmlaffiliation{anon}{Anonymous Institution}
+\icmlcorrespondingauthor{Anonymous Author}{anonymous@example.invalid}
+\vskip 0.3in
+]
+\printAffiliationsAndNotice{}
+
+\begin{abstract}
+Adaptive self-consistency aims to preserve the accuracy of repeated language-model sampling while reducing its cost.
+We introduce Expected-Gain Self-Consistency (\egsc), which fits a conditional answer-cluster model that combines vote counts and self-certainty and includes an explicit state for an unseen correct answer.
+A continuation model predicts whether further responses will repair an incorrect selection, damage a correct one, or preserve correctness.
+The stopping rule compares the largest predicted net gain per expected output-token cost across four horizons with a threshold.
+On twelve frozen model--benchmark combinations, the policy obtains a mean frontier of 64.13 versus 62.63 for the strongest single external baseline, fixed-sample self-consistency.
+The ablations attribute the largest frontier losses to replacing gain-based stopping with a confidence threshold or removing the vote and self-certainty signals.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+Self-consistency samples several responses to a question and aggregates their answers \citep{wang2023sc}.
+It assigns the same number of responses to questions with very different prospects for improvement.
+Adaptive rules often stop when the leading answer has accumulated sufficient support \citep{aggarwal2023asc,li2024esc,kim2026reasc}.
+The stopping decision also depends on what additional sampling could change.
+Two prefixes with similarly supported leaders can differ in whether a correct candidate is likely to remain unseen, or in how much another response is likely to cost.
+Additional responses can also change a currently correct selection to an incorrect one.
+
+\egsc{} separates answer selection from the prediction of its future correctness.
+A conditional probabilistic graphical model scores observed answer clusters from votes and response-level self-certainty and reserves probability mass for \other.
+A lightweight transition model learns from prefixes of training responses.
+For each feasible horizon, we estimate the probabilities of a repair and a damage event and subtract them to obtain the expected change in accuracy.
+The stopping rule prices this gain using output tokens and reevaluates after each new response.
+
+The contributions are a conditional cluster posterior with explicit unseen-answer mass, a token-aware continuation rule fitted from out-of-fold answer selections, and a controlled replay evaluation across mathematics, knowledge and code.
+The most consistent evidence concerns gain-based stopping and the answer-selection signals.
+
+\section{Related Work}
+\paragraph{Adaptive self-consistency.}
+\citet{wang2023sc} combine answers from multiple sampled reasoning paths.
+Adaptive-Consistency (ASC) stops when a Bayesian comparison of the two leading answers favors the leader \citep{aggarwal2023asc}.
+Early-Stopping Self-Consistency (ESC) uses agreement within a low-entropy window \citep{li2024esc}.
+ReASC weights individual responses by self-certainty and provides a single-response gate \citep{kim2026reasc}.
+Self-certainty was originally proposed for scoring individual responses in best-of-$N$ selection \citep{kang2025certainty}.
+Our selector also uses self-certainty.
+Its conditional distribution includes an unseen-answer state, and its continuation model learns probabilities of changes in the selected answer's correctness.
+
+\paragraph{Compute allocation.}
+Difficulty-Adaptive Self-Consistency uses prior and posterior difficulty estimates to allocate its sampling budget \citep{wang2025dsc}.
+CASE filters and weights responses using within-question confidence and adjusts the stopping threshold with cross-question confidence \citep{na2026case}.
+SeerSC estimates sample potential in advance and uses parallel generation to address latency \citep{ji2026seersc}.
+Our objective follows the value-of-computation view of metareasoning \citep{russell1991principles}, with correctness as utility and output tokens as cost.
+The learned horizon model estimates the value of collecting more evidence along a fixed sampling distribution.
+
+\section{Method}
+\label{sec:method}
+
+\begin{figure*}[t]
+ \centering
+ \includegraphics[width=\textwidth]{figures/pgm_architecture.pdf}
+ \caption{Answer selection and token-aware continuation. In (a), the support and score factors define a posterior over the seen clusters and \other. In (b), the posterior readout feeds a transition head for each feasible horizon. The rule compares net expected gain per token with $\lambda$, starting at two responses and stopping by the 16-response cap.}
+ \label{fig:architecture}
+\end{figure*}
+
+\subsection{Conditional Answer-Cluster Model}
+For one question, let $D_t$ contain the parsed answer IDs, response self-certainty and token costs of the first $t$ responses.
+Valid answers are clustered by their normalized parsed representation.
+Let $\mathcal C_t$ be the seen valid clusters, $n_{tk}$ the count of cluster $k$, and $N_t$ the valid prefix count.
+Define the feature vector of an observed cluster as
+\begin{equation}
+  \phi_t(k) = (1,\log n_{tk},\bar s_{tk},\log N_t,\bar s_t),
+\end{equation}
+where $\bar s_{tk}$ is mean standardized self-certainty within cluster $k$, and $\bar s_t$ is its mean across the valid prefix.
+We standardize the bank's bottom-10\% response self-certainty over valid training responses.
+
+Let $Y_t$ represent the correct-answer state among the seen clusters and \other.
+Figure~\ref{fig:architecture} shows the conditional factors.
+For $k\in\mathcal C_t$, the score is $a_t(k)=\theta^\top\phi_t(k)$, and $a_t(\other)=0$.
+A support factor masks unobserved clusters.
+For $k\in\mathcal C_t\cup\{\other\}$,
+\begin{equation}
+  q_t(k)=P_\theta(Y_t=k\mid D_t)
+        = \frac{\exp a_t(k)}{1+\sum_{j\in\mathcal C_t}\exp a_t(j)}.
+  \label{eq:posterior}
+\end{equation}
+The choice $\hat y_t$ is the highest-posterior observed cluster.
+The readout is $p_t=q_t(\hat y_t)$ and $u_t=q_t(\other)$.
+With no valid candidate, $p_t=0$, $u_t=1$, and there is no answer to return.
+
+During fitting, $A_t$ contains every observed cluster accepted by the task's scoring rule.
+If no such cluster exists, $A_t=\{\other\}$.
+We minimize average negative log mass $-\log\sum_{k\in A_t}q_t(k)$ across training prefixes with an $\ell_2$ coefficient of $10^{-3}$ on non-intercept weights.
+This objective handles distinct parsed clusters that the task's judge considers equivalent.
+
+\subsection{Correctness Transitions}
+For each training question, a selector fitted on the other half of the training questions produces selections at all its prefixes.
+Let $z_t\in\{0,1\}$ indicate the selected answer's correctness at $t$, with $z_t=0$ if no valid answer exists.
+For each $h\in H=\{1,2,4,8\}$ and $t+h\leq16$, the label is
+\begin{equation}
+ e_{t,h} =
+  \begin{cases}
+    \text{repair}, & z_t=0,\ z_{t+h}=1,\\
+    \text{damage}, & z_t=1,\ z_{t+h}=0,\\
+    \text{stay}, & z_t=z_{t+h}.
+  \end{cases}
+\end{equation}
+Each horizon has a multinomial logistic head on
+\begin{equation}
+ x_t=(1,p_t,u_t,p_t^2,u_t^2,p_tu_t,\log t).
+\end{equation}
+The stay logit is zero. The two remaining logits have 14 fitted coefficients per horizon.
+We use the same ridge coefficient on non-intercepts and one intercept-only example per class to stabilize rare events.
+At evaluation, the selector is refitted on all training questions.
+As the correctness difference is $+1$, $0$ or $-1$, the expected change in correctness under the head is
+\begin{equation}
+ G_{t,h}=\widehat P_h(\text{repair}\mid x_t)
+        -\widehat P_h(\text{damage}\mid x_t).
+ \label{eq:gain}
+\end{equation}
+
+\subsection{Pricing Continuation}
+Let $C_t$ be cumulative output tokens in the prefix, and $\mu$ the mean output tokens per training response.
+We smooth the observed cost per response with a two-response prior, $\hat c_t = (C_t+2\mu)/(t+2)$.
+The cost forecast for $h$ additional responses is $h\hat c_t$, giving
+\begin{equation}
+ V_t = \max_{\substack{h\in H\\t+h\leq16}}
+       \frac{\mu\,G_{t,h}}{h\hat c_t}.
+ \label{eq:stop}
+\end{equation}
+The factor $\mu$ expresses cost in units of a mean training response.
+The policy starts testing at $t=2$ and stops with $\hat y_t$ when a valid candidate exists and $V_t<\lambda$.
+Otherwise, it consumes one response and updates the forecast.
+The final prefix at $t=16$ ends sampling. An empty final prefix is incorrect.
+
+\section{Experiments}
+\label{sec:experiments}
+
+\subsection{Setup}
+We use Llama-3.1-8B-Instruct \citep{grattafiori2024llama} and Qwen2.5-7B-Instruct \citep{yang2024qwen2} on six benchmarks.
+MATH500 \citep{lightman2024verify} and the Omni-MATH held-out cohort \citep{gao2025omni} measure mathematical reasoning.
+OpenBookQA \citep{mihaylov2018openbook} and closed-book TriviaQA \citep{joshi2017trivia} measure knowledge.
+Sanitized MBPP \citep{austin2021mbpp} and HumanEval \citep{chen2021humaneval} measure code generation.
+Table~\ref{tab:cohorts} lists question counts.
+For each backbone, HumanEval uses the MBPP-trained policy and MBPP dev thresholds.
+MBPP also supplies the offline calibration cohort.
+
+\begin{table}[t]
+ \centering
+ \caption{Questions by cohort for each backbone. HumanEval uses MBPP calibration, train and dev.}
+ \label{tab:cohorts}
+ \scriptsize
+ \begin{tabular}{lrrrr}
+ \toprule
+ Dataset & Cal. & Train & Dev & Test \\
+ \midrule
+ MATH500 & 128 & 800 & 200 & 500 \\
+ Omni-MATH & 128 & 800 & 200 & 999 \\
+ OpenBookQA & 80 & 320 & 160 & 500 \\
+ MBPP & 30 & 90 & 43 & 257 \\
+ HumanEval & 30 & 90 & 43 & 164 \\
+ TriviaQA & 80 & 320 & 160 & 500 \\
+ \bottomrule
+ \end{tabular}
+\end{table}
+
+Each method replays the same 16 responses in the same order for a given model and question.
+We charge generated output and any output from the two answer-extraction passes.
+An empty extraction consumes its tokens and contributes no vote.
+Math candidates are judged by xVerify-3B-Ia \citep{xverify2025}, OpenBookQA uses choice letters, TriviaQA uses normalized aliases, and code is judged with the benchmark's unit tests.
+Accuracy is the fraction of questions for which the policy's single returned candidate is correct.
+The language models remain frozen.
+
+\subsection{Baselines and Selection}
+\textbf{SC@k} sweeps the fixed count $k=1,\ldots,16$ and returns the plurality answer.
+\textbf{ASC} sweeps a threshold on the beta comparison of the leading pair.
+\textbf{ESC} checks non-overlapping windows for unanimous valid answers, with sizes $\{2,3,4,5,6,8\}$.
+\textbf{ReASC-off} and \textbf{ReASC-on} apply reliability weighting with the supervised calibration-split gate and the label-free evaluation-cohort gate, respectively.
+ASC and ReASC use the same grid of 20 thresholds.
+\egsc{} sweeps 19 $\lambda$ values.
+The replays share parsing and the 16-response cap.
+
+For the accuracy-targeted operating point, select the cheapest point whose selection accuracy is at least the selection accuracy of SC@16 minus one percentage point.
+When no point qualifies, select the most accurate point, breaking ties by cost.
+For HumanEval we select on MBPP dev.
+For other cells, each half of test has its threshold selected on the other half.
+Per-cell contrasts at selected policies use 10{,}000 paired question bootstrap replicates.
+All macro values weight the 12 backbone--benchmark combinations equally.
+
+\subsection{Accuracy and Output-Token Tradeoff}
+For each cell let $\mathcal B$ be 60 evenly spaced token budgets between the test costs of SC@2 and SC@16.
+Let $\mathcal P'_m$ be a method's threshold family augmented by a common SC@1 point. The frontier score is
+\begin{equation}
+ F(m)=|\mathcal B|^{-1}
+ \sum_{b\in\mathcal B}\ \max_{\substack{(c,a)\in\mathcal P'_m\\c\leq b}} a,
+ \label{eq:frontier}
+\end{equation}
+where $c$ and $a$ are mean test output tokens and test accuracy.
+This summary selects the best threshold on test at each budget.
+An operating point estimates the performance of a policy whose threshold selection excludes each evaluated question.
+Figures~\ref{fig:frontier-llama} and~\ref{fig:frontier-qwen} show the test frontiers.
+
+\begin{table}[t]
+ \centering
+ \caption{Macro frontier and accuracy-targeted operating points. Token share averages the per-cell percentages of SC@16 output tokens.}
+ \label{tab:main}
+ \scriptsize
+ \begin{tabular}{lrrr}
+ \toprule
+ Method & Frontier & Acc. (\%) & Tokens (\%) \\
+ \midrule
+ SC@k & 62.63 & 62.34 & 39.86 \\
+ ASC & 62.15 & 62.60 & 37.59 \\
+ ESC & 61.86 & 62.85 & 49.69 \\
+ ReASC-off & 62.43 & 62.32 & 25.89 \\
+ ReASC-on & 62.54 & 62.76 & 33.36 \\
+ \egsc & \textbf{64.13} & 62.71 & \textbf{19.22} \\
+ \bottomrule
+ \end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+ \centering
+ \includegraphics[width=\textwidth]{figures/frontier_llama.pdf}
+ \caption{Llama-3.1-8B-Instruct test frontiers. Each step shows the highest test accuracy attainable at the indicated mean output-token budget. Every curve includes the common SC@1 anchor.}
+ \label{fig:frontier-llama}
+\end{figure*}
+\begin{figure*}[t]
+ \centering
+ \includegraphics[width=\textwidth]{figures/frontier_qwen.pdf}
+ \caption{Qwen2.5-7B-Instruct test frontiers under the same convention as Figure~\ref{fig:frontier-llama}.}
+ \label{fig:frontier-qwen}
+\end{figure*}
+
+\subsection{Results}
+\egsc{} earns 64.13 macro frontier, a 1.50 percentage-point (pp) lead over SC@k, the strongest single external baseline by macro frontier.
+The lead averages 1.03 pp when each cell is compared with its strongest external baseline.
+\egsc{} leads in 11 cells.
+Llama--OpenBookQA is the exception, where ReASC-on leads by 0.62 pp.
+The largest leads are 2.64 pp on Llama--HumanEval, 2.25 pp on Llama--MATH500 and 2.23 pp on Qwen--HumanEval.
+Appendix~\ref{app:cells} gives per-cell results.
+
+At the accuracy-targeted point, \egsc{} obtains 62.71\% accuracy at 19.22\% of SC@16 output tokens.
+ReASC-off has the lowest token share among external baselines at this point, at 25.89\% tokens and 62.32\% accuracy.
+\egsc{} has roughly 26\% lower macro token share and a 0.39 pp higher accuracy point estimate.
+ESC and ReASC-on attain slightly higher accuracies and consume more tokens.
+The policies target the same constraint on the selection questions, and their realized test accuracies differ.
+
+\section{Ablation Study}
+\label{sec:ablations}
+All ablations replay identical banks and splits.
+When changing the selector or input features, we refit the corresponding parameters and continuation heads with the matching out-of-fold prefixes.
+Each arm selects an operating point using the same procedure.
+Table~\ref{tab:ablations} tests the gain-based stopping rule and the answer selector against \egsc.
+Appendix~\ref{app:ablation} reports the remaining controls.
+
+\begin{table}[t]
+ \centering
+ \caption{Primary ablations. $\Delta F$ is relative to \egsc's frontier of 64.13. Tokens are the macro percentage of SC@16 at the accuracy-targeted point.}
+ \label{tab:ablations}
+ \scriptsize
+ \begin{tabular}{lrr}
+ \toprule
+ Variant & $\Delta F$ (pp) & Tokens (\%) \\
+ \midrule
+ \egsc & 0.00 & 19.22 \\
+ Posterior threshold & $-1.73$ & 51.27 \\
+ Drop candidate votes & $-1.39$ & 16.14 \\
+ Remove self-certainty & $-1.07$ & 25.24 \\
+ Plurality selector & $-0.95$ & 26.15 \\
+ \bottomrule
+ \end{tabular}
+\end{table}
+
+\paragraph{What drives the frontier.}
+Switching to a posterior threshold lowers the frontier by 1.73 pp and decreases it in every cell.
+Removing candidate vote count reduces the average by 1.39 pp, with a 7.69 pp decrease on Llama--MATH500.
+Removing self-certainty lowers the average by 1.07 pp and reduces it in all cells, with a 6.13 pp decrease on Llama--HumanEval.
+Replacing the selector with plurality reduces the frontier by 0.95 pp.
+These comparisons capture interactions with the refitted continuation model.
+
+\section{Limitations and Conclusion}
+The results concern replay over fixed generation and parsing pipelines for two backbones.
+Output-token cost describes the sampled responses and extraction output. End-to-end latency, batching and inference-side feature costs require separate measurements.
+Cross-fitted operating points tune on labels from the other half of the same test dataset.
+The test frontier is descriptive, and iterative choices on these benchmarks motivate evaluation on an independent suite.
+The comparisons support claims about the evaluated baselines and frozen settings.
+
+\egsc{} allocates responses using a forecast of the current answer selector's expected accuracy improvement and the output-token cost of additional samples.
+The gain-based rule and the combination of votes with self-certainty make the largest contributions.
+
+\section*{Impact Statement}
+Adaptive sampling can reduce generated output where additional samples have low expected value.
+Policy quality depends on the calibration cohort and the quality of answer parsing and scoring, which matter when transferring the policy to new domains.
+
+\bibliographystyle{icml2026}
+\bibliography{references}
+
+\clearpage
+\appendix
+\onecolumn
+
+\section{Per-Cell Results and Threshold Curves}
+\label{app:cells}
+\begin{table}[!ht]
+ \centering
+ \caption{Frontier scores and \egsc{} operating points. Best baseline is the highest of the five external frontier scores per cell. Tokens denote \egsc's percentage of SC@16.}
+ \label{tab:cells}
+ \scriptsize
+ \begin{tabular}{llrrrr}
+ \toprule
+ Backbone & Benchmark & \egsc{} frontier & Best baseline & Accuracy (\%) & Tokens (\%) \\
+ \midrule
+ Llama & MATH500 & 59.87 & 57.62 & 59.40 & 24.40 \\
+ Llama & Omni-MATH & 16.72 & 16.11 & 15.32 & 17.38 \\
+ Llama & OpenBookQA & 85.30 & 85.92 & 83.80 & 19.55 \\
+ Llama & MBPP & 65.51 & 64.98 & 64.20 & 13.75 \\
+ Llama & HumanEval & 70.11 & 67.47 & 66.46 & 16.20 \\
+ Llama & TriviaQA & 61.77 & 60.37 & 60.80 & 12.51 \\
+ \midrule
+ Qwen & MATH500 & 80.33 & 79.19 & 78.80 & 24.69 \\
+ Qwen & Omni-MATH & 32.91 & 32.53 & 32.83 & 37.25 \\
+ Qwen & OpenBookQA & 89.78 & 89.09 & 88.80 & 12.63 \\
+ Qwen & MBPP & 78.38 & 77.53 & 77.43 & 12.41 \\
+ Qwen & HumanEval & 82.56 & 80.34 & 79.88 & 26.48 \\
+ Qwen & TriviaQA & 46.31 & 46.06 & 44.80 & 13.34 \\
+ \bottomrule
+ \end{tabular}
+\end{table}
+
+\begin{figure}[!ht]
+ \centering
+ \includegraphics[width=\textwidth]{figures/thresholds_llama.pdf}
+ \caption{Llama threshold sweeps. Lines connect evaluated points, and diamonds mark accuracy-targeted operating points.}
+ \label{fig:thresholds-llama}
+\end{figure}
+\clearpage
+\begin{figure}[!ht]
+ \centering
+ \includegraphics[width=.95\textwidth]{figures/thresholds_qwen.pdf}
+ \caption{Qwen threshold sweeps using the convention of Figure~\ref{fig:thresholds-llama}.}
+ \label{fig:thresholds-qwen}
+\end{figure}
+
+\section{Ablation Details}
+\label{app:ablation}
+Table~\ref{tab:additional-ablations} reports the remaining controls and Figure~\ref{fig:all-ablation} shows all twelve ablations.
+
+\begin{table}[!ht]
+ \centering
+ \caption{Additional ablations relative to \egsc. Tokens are percentages of SC@16 at the accuracy-targeted point.}
+ \label{tab:additional-ablations}
+ \scriptsize
+ \begin{tabular}{lrr}
+ \toprule
+ Variant & $\Delta F$ (pp) & Tokens (\%) \\
+ \midrule
+ \egsc & 0.00 & 19.22 \\
+ Drop valid response count & $-0.21$ & 19.93 \\
+ Ridge gain, same selector & $-0.16$ & 19.57 \\
+ Drop explicit \other{} input & $-0.15$ & 19.30 \\
+ Use repair probability only & $-0.13$ & 19.24 \\
+ Fit without \other{} state & $-0.12$ & 23.61 \\
+ Normalize by response count & $-0.12$ & 22.44 \\
+ Condition on seen answers & $-0.07$ & 19.99 \\
+ One-response horizon & $-0.06$ & 19.45 \\
+ \bottomrule
+ \end{tabular}
+\end{table}
+
+\paragraph{Transition prediction.}
+With the same selector, inputs and horizons, ridge regression predicts $z_{t+h}-z_t$ directly.
+The transition head increases macro frontier by 0.16 pp and reduces mean token share by 0.35 pp of SC@16, about 1.8\% relative.
+With paired test-question resampling and fixed fitted policies and thresholds, the 95\% intervals are $[-0.05,0.40]$ pp for frontier, $[-0.14,0.36]$ pp for accuracy and $[-0.66,-0.06]$ pp for token share.
+The token reduction is supported on these banks, and the accuracy difference remains uncertain.
+
+The repair-only arm retains the fitted event model and omits the damage term in the continuation score.
+The transition comparison uses 4{,}000 percentile bootstrap samples.
+Each replicate resamples questions within each benchmark and shares the resampled indices across backbones and methods.
+The frontier uses the replicate's SC@2 and SC@16 token costs, while the operating-point thresholds and folds stay fixed.
+
+\paragraph{Cost, unseen mass and horizons.}
+Normalizing by response count or fitting without \other{} raises the selected token share to 22.44\% or 23.61\% of SC@16, respectively.
+A single-response horizon gives a frontier of 64.07 at 19.45\% of SC@16 tokens.
+Dropping the explicit \other{} input retains the marginal confidence $p_t$.
+Conditioning on seen answers also renormalizes it by $1-u_t$ in the continuation input.
+Fitting without the \other{} state learns a conditional selector on prefixes with a correct observed cluster, retains the empty-prefix fallback and refits the continuation model.
+The earlier diversity-bearing selector reaches 64.04 frontier, an exploratory comparison that informed feature selection on this suite.
+
+\begin{figure}[!ht]
+ \centering
+ \includegraphics[width=.54\textwidth]{figures/ablation.pdf}
+ \caption{All twelve ablations measured as macro frontier change relative to \egsc.}
+ \label{fig:all-ablation}
+\end{figure}
+
+\section{Implementation Details}
+\label{app:implementation}
+The response banks use the backbones' native sampling settings.
+Llama uses temperature 0.6, top-$p$ 0.9, no top-$k$ cutoff and repetition penalty 1.0.
+Qwen uses temperature 0.7, top-$p$ 0.8, top-$k$ 20 and repetition penalty 1.05.
+Response generation caps are 1{,}024 tokens for MATH500, 2{,}048 for Omni-MATH, 256 for OpenBookQA, 384 for MBPP and HumanEval, and 128 for TriviaQA.
+The code and knowledge tasks use deterministic parsing of the sampled response.
+For responses that use the two extraction passes, each pass allows up to 128 generated tokens.
+
+For token $i$, the retained log-probabilities are $\{\ell_{ij}\}_{j=1}^{K_i}$, consisting of the top 20 entries plus the sampled token when needed.
+The token-level self-certainty statistic is $-\log K_i - K_i^{-1}\sum_j\ell_{ij}$.
+We average it over stride-one windows of up to 128 tokens, then average the lowest decile of window means to form the response-level input.
+The original ReASC reference statistics also use the lowest window mean for offline gate fitting.
+
+\egsc{} thresholds span $[0.0001,0.3]$ and the ASC/ReASC thresholds span $[0.5,0.999]$.
+We fix the question-level fold seed to 20261117 for selector out-of-fold fitting and test threshold cross-fitting.
+The default baseline settings for SC, ASC, ESC and ReASC are $k=16$, confidence 0.95, window length 4 and confidence 0.95, respectively.
+The main comparison uses the threshold sweeps and the shared operating-point selector.
+\end{document}
